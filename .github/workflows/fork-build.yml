@@ -1,0 +1,116 @@
+name: Fork build (zh-Hans)
+
+on:
+  push:
+    branches: [master]
+  schedule:
+    # Daily 21:00 UTC = 05:00 Beijing; checks upstream, merges when it moved,
+    # and the resulting push re-runs this workflow to build.
+    - cron: '0 21 * * *'
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: 'build = 直接构建当前 master；sync = 先检查/合并上游再由 push 触发构建'
+        default: 'build'
+        type: choice
+        options:
+          - build
+          - sync
+
+permissions:
+  contents: write
+
+concurrency:
+  group: fork-build-master
+  cancel-in-progress: false
+
+jobs:
+  build:
+    name: Build signed zh-Hans APK
+    runs-on: windows-2022
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: true
+
+      - name: Decide build or sync upstream
+        id: sync
+        run: |
+          $mode = '${{ github.event_name }}'
+          if ($mode -eq 'workflow_dispatch') { $mode = '${{ inputs.mode }}' }
+          if ($mode -ne 'schedule' -and $mode -ne 'sync') {
+            'built=true' >> $env:GITHUB_OUTPUT
+            exit 0
+          }
+          git fetch https://github.com/YAWAsau/SpeedBackup.git master:refs/remotes/upstream/master
+          if (git merge-base --is-ancestor upstream/master HEAD) {
+            'built=false' >> $env:GITHUB_OUTPUT
+            exit 0
+          }
+          git config user.name '057553-fork-bot'
+          git config user.email '358165458+057553@users.noreply.github.com'
+          git merge upstream/master --no-edit
+          if ($LASTEXITCODE -ne 0) { throw 'Upstream merge conflicts; resolve on master manually.' }
+          git push origin master
+          # GITHUB_TOKEN pushes do not trigger new workflow runs, so continue
+          # building the freshly merged tree within this same run.
+          'built=true' >> $env:GITHUB_OUTPUT
+
+      - uses: actions/setup-python@v5
+        if: steps.sync.outputs.built == 'true'
+        with:
+          python-version: '3.13'
+      - uses: actions/setup-java@v4
+        if: steps.sync.outputs.built == 'true'
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - name: Restore fork signing identity
+        if: steps.sync.outputs.built == 'true'
+        run: |
+          New-Item -ItemType Directory -Path "$env:RUNNER_TEMP\speedbackup-ci-signing" -Force | Out-Null
+          Copy-Item .github\keys\webview-release.p12 "$env:RUNNER_TEMP\speedbackup-ci-signing\webview-release.p12"
+          Copy-Item .github\keys\password "$env:RUNNER_TEMP\speedbackup-ci-signing\password"
+
+      - name: Build and package checked Android artifacts
+        if: steps.sync.outputs.built == 'true'
+        run: |
+          New-Item -ItemType Directory -Path ci-output -Force | Out-Null
+          & pwsh -NoProfile -File .\ci\build_android.ps1 *>&1 | Tee-Object -FilePath ci-output\build.log
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Read build version
+        id: ver
+        if: steps.sync.outputs.built == 'true'
+        run: |
+          $line = (Get-Content versions.properties | Where-Object { $_ -like 'build=*' } | Select-Object -First 1)
+          $v = $line -replace '^build=', ''
+          "version=$v" >> $env:GITHUB_OUTPUT
+
+      - name: Upload build diagnostics
+        if: always() && steps.sync.outputs.built == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: android-build-log-${{ github.sha }}
+          path: ci-output\build.log
+          if-no-files-found: warn
+          retention-days: 14
+
+      - name: Publish fork release
+        if: steps.sync.outputs.built == 'true'
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: fork-${{ steps.ver.outputs.version }}
+          name: SpeedBackup fork ${{ steps.ver.outputs.version }} (默认简体中文)
+          body: |
+            自动构建于 fork master（上游 ${{ steps.ver.outputs.version }}，默认语言已改为简体中文 zh-Hans）。
+
+            - 签名：fork 固定签名（CN=SpeedBackup Fork Build），可与后续 fork 构建覆盖安装；不能覆盖安装上游签名版本。
+            - 同步：每日自动检查 YAWAsau/SpeedBackup，上游更新后自动合并并重新构建。
+          files: ci-output/SpeedBackup-v*.apk
+          fail_on_unmatched_files: true
