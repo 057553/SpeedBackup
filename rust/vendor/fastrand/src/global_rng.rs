@@ -28,14 +28,14 @@ impl Rng {
 }
 
 std::thread_local! {
-    static RNG: Cell<Rng> = Cell::new(Rng(random_seed().unwrap_or(DEFAULT_RNG_SEED)));
+    static RNG: Cell<Rng> = Cell::new(Rng::with_seed(random_seed().unwrap_or(DEFAULT_RNG_SEED)));
 }
 
 /// Run an operation with the current thread-local generator.
 #[inline]
 fn with_rng<R>(f: impl FnOnce(&mut Rng) -> R) -> R {
     RNG.with(|rng| {
-        let current = rng.replace(Rng(0));
+        let current = rng.replace(Rng { c: 1, x: 0, y: 0 });
 
         let mut restore = RestoreOnDrop { rng, current };
 
@@ -47,7 +47,7 @@ fn with_rng<R>(f: impl FnOnce(&mut Rng) -> R) -> R {
 #[inline]
 fn try_with_rng<R>(f: impl FnOnce(&mut Rng) -> R) -> Result<R, std::thread::AccessError> {
     RNG.try_with(|rng| {
-        let current = rng.replace(Rng(0));
+        let current = rng.replace(Rng { c: 1, x: 0, y: 0 });
 
         let mut restore = RestoreOnDrop { rng, current };
 
@@ -63,7 +63,7 @@ struct RestoreOnDrop<'a> {
 
 impl Drop for RestoreOnDrop<'_> {
     fn drop(&mut self) {
-        self.rng.set(Rng(self.current.0));
+        self.rng.set(self.current.clone());
     }
 }
 
@@ -71,12 +71,6 @@ impl Drop for RestoreOnDrop<'_> {
 #[inline]
 pub fn seed(seed: u64) {
     with_rng(|r| r.seed(seed));
-}
-
-/// Gives back **current** seed that is being held by the thread-local generator.
-#[inline]
-pub fn get_seed() -> u64 {
-    with_rng(|r| r.get_seed())
 }
 
 /// Generates a random `bool`.
@@ -120,7 +114,9 @@ where
     I: IntoIterator,
     I::IntoIter: ExactSizeIterator,
 {
-    with_rng(|r| r.choice(iter))
+    // Only take the thread-local RNG while generating an index. Iterator
+    // methods and destructors may call back into the global RNG.
+    crate::choice_impl(iter, |len| usize(0..len))
 }
 
 /// Generates a random digit in the given `base`.
@@ -193,7 +189,9 @@ pub fn f64_inclusive() -> f64 {
 
 /// Collects `amount` values at random from the iterable into a vector.
 pub fn choose_multiple<I: IntoIterator>(source: I, amount: usize) -> Vec<I::Item> {
-    with_rng(|rng| rng.choose_multiple(source, amount))
+    // Only take the thread-local RNG while generating an index. Iterator
+    // methods and destructors may call back into the global RNG.
+    crate::choose_multiple_impl(source, amount, |end| usize(0..end))
 }
 
 #[cfg(not(all(

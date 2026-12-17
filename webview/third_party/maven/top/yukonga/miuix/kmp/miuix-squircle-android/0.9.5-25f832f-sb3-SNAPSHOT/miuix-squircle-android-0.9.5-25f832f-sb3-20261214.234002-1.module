@@ -1,0 +1,123 @@
+{
+  "formatVersion": "1.1",
+  "component": {
+    "url": "../../miuix-squircle/0.9.5-25f832f-sb3-SNAPSHOT/miuix-squircle-0.9.5-25f832f-sb3-SNAPSHOT.module",
+    "group": "top.yukonga.miuix.kmp",
+    "module": "miuix-squircle",
+    "version": "0.9.5-25f832f-sb3-SNAPSHOT",
+    "attributes": {
+      "org.gradle.status": "integration"
+    }
+  },
+  "createdBy": {
+    "gradle": {
+      "version": "9.9.4"
+    }
+  },
+  "variants": [
+    {
+      "name": "androidApiElements-published",
+      "attributes": {
+        "org.gradle.category": "library",
+        "org.gradle.jvm.environment": "android",
+        "org.gradle.libraryelements": "aar",
+        "org.gradle.usage": "java-api",
+        "org.jetbrains.kotlin.platform.type": "androidJvm"
+      },
+      "dependencies": [
+        {
+          "group": "top.yukonga.miuix.kmp",
+          "module": "miuix-material",
+          "version": {
+            "requires": "0.9.5-25f832f-sb3-SNAPSHOT"
+          }
+        },
+        {
+          "group": "org.jetbrains.kotlin",
+          "module": "kotlin-stdlib",
+          "version": {
+            "requires": "2.5.0"
+          }
+        }
+      ],
+      "files": [
+        {
+          "name": "miuix-squircle.aar",
+          "url": "miuix-squircle-android-0.9.5-25f832f-sb3-SNAPSHOT.aar",
+          "size": 74803,
+          "sha512": "b038fb2ab0325a868fb22a844b3ccd73019be4c490c2b54390b3e0b9c0a7a272ad56010566598e722a40106bd54a8c270ea7827fdc1b1fbeace6330ac91ecf71",
+          "sha256": "fec63f5112192c8fd44e5df6f3d9613457075a46288d8bb5774982fec2e9ea65",
+          "sha1": "393e5fefbe6ba5ea2e2ac775009cd2fdd3b285fa",
+          "md5": "54d7ae670ac817425fcbd875d45d15f5"
+        }
+      ]
+    },
+    {
+      "name": "androidRuntimeElements-published",
+      "attributes": {
+        "org.gradle.category": "library",
+        "org.gradle.jvm.environment": "android",
+        "org.gradle.libraryelements": "aar",
+        "org.gradle.usage": "java-runtime",
+        "org.jetbrains.kotlin.platform.type": "androidJvm"
+      },
+      "dependencies": [
+        {
+          "group": "top.yukonga.miuix.kmp",
+          "module": "miuix-material",
+          "version": {
+            "requires": "0.9.5-25f832f-sb3-SNAPSHOT"
+          }
+        },
+        {
+          "group": "org.jetbrains.kotlin",
+          "module": "kotlin-stdlib",
+          "version": {
+            "requires": "2.5.0"
+          }
+        },
+        {
+          "group": "org.jetbrains.compose.foundation",
+          "module": "foundation",
+          "version": {
+            "requires": "1.13.0"
+          }
+        }
+      ],
+      "files": [
+        {
+          "name": "miuix-squircle.aar",
+          "url": "miuix-squircle-android-0.9.5-25f832f-sb3-SNAPSHOT.aar",
+          "size": 74803,
+          "sha512": "b038fb2ab0325a868fb22a844b3ccd73019be4c490c2b54390b3e0b9c0a7a272ad56010566598e722a40106bd54a8c270ea7827fdc1b1fbeace6330ac91ecf71",
+          "sha256": "fec63f5112192c8fd44e5df6f3d9613457075a46288d8bb5774982fec2e9ea65",
+          "sha1": "393e5fefbe6ba5ea2e2ac775009cd2fdd3b285fa",
+          "md5": "54d7ae670ac817425fcbd875d45d15f5"
+        }
+      ]
+    },
+    {
+      "name": "androidSourcesElements-published",
+      "attributes": {
+        "org.gradle.category": "documentation",
+        "org.gradle.dependency.bundling": "external",
+        "org.gradle.docstype": "sources",
+        "org.gradle.jvm.environment": "android",
+        "org.gradle.libraryelements": "jar",
+        "org.gradle.usage": "java-runtime",
+        "org.jetbrains.kotlin.platform.type": "androidJvm"
+      },
+      "files": [
+        {
+          "name": "miuix-squircle-android-0.9.5-25f832f-sb3-SNAPSHOT-sources.jar",
+          "url": "miuix-squircle-android-0.9.5-25f832f-sb3-SNAPSHOT-sources.jar",
+          "size": 15886,
+          "sha512": "f37ef78920ea15d94b8a6e0094260596913861bb63da2100f0fbaa9158a52ebbbea5f2040b5b42f94967456fa1b34f5da1b3efd369b08f9839839cc9df349f6d",
+          "sha256": "1cd01666d4ee31279165028f1cf4b34421a778ca52eab042637ce5fe9d0e241a",
+          "sha1": "0a4fe0db8a403baea73c2ef7b0bcd92b58cb4806",
+          "md5": "41a91bbc524be83e55343495a6a8e7ec"
+        }
+      ]
+    }
+  ]
+}

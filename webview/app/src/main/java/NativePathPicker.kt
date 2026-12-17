@@ -133,7 +133,15 @@ fun NativePathPicker(state: JSONObject, foreground: Color, background: Color, ac
     val ownsDirectoryBack=hasParent||(onBack!=null&&!delegateRootBack)
     var footerHeightPx by remember{mutableIntStateOf(0)}
     val footerPadding=maxOf(100.dp,with(androidx.compose.ui.platform.LocalDensity.current){footerHeightPx.toDp()}+8.dp)
-    val loadingHeight=maxOf(32f,22f*androidx.compose.ui.platform.LocalDensity.current.fontScale).dp
+    // A transient status row would move every entry on both pages during a swipe.
+    val reading = loading || (filtered && directory.hasMore)
+    var showReading by remember(session, reading) { mutableStateOf(false) }
+    LaunchedEffect(session, reading) {
+        if (reading) {
+            kotlinx.coroutines.delay(180)
+            showReading = true
+        }
+    }
     val isMaterial=LocalNativeMaterial.current
     val surfaceInk=if(isMaterial)androidx.compose.material3.MaterialTheme.colorScheme.onSurface else controlForeground
     val isDarkTheme=if(cardColor!=Color.Unspecified)cardColor.luminance()<.5f else surfaceInk.luminance()>.5f
@@ -141,7 +149,9 @@ fun NativePathPicker(state: JSONObject, foreground: Color, background: Color, ac
     val isDark=card.luminance()<.5f
     val dockBg=card
     val dockBorder=if(isDark)Color.White.copy(alpha=.12f) else Color.Black.copy(alpha=.07f)
-    val confirmEnabled=!loading&&(!filtered||selected.isNotEmpty())
+    val selectionValid = !filtered || selected.isNotEmpty()
+    val confirmEnabled = !loading && selectionValid
+    val confirmVisible = selectionValid && !(loading && showReading)
     val confirmBg=if(isMaterial)androidx.compose.material3.MaterialTheme.colorScheme.primary else accent
     val confirmFg=if(isMaterial)androidx.compose.material3.MaterialTheme.colorScheme.onPrimary else top.yukonga.miuix.kmp.theme.MiuixTheme.colorScheme.onPrimary
     val hintText=state.optString("selectionHint").ifEmpty{label("已選")+" ${selected.size} "+label("個")}
@@ -296,11 +306,6 @@ fun NativePathPicker(state: JSONObject, foreground: Color, background: Color, ac
                         }
                     }
                 }
-                if(loading || (filtered&&directory.hasMore)){
-                    Box(Modifier.fillMaxWidth().height(loadingHeight).padding(horizontal=16.dp),contentAlignment=Alignment.CenterStart){
-                        NativeLoadingStatus(label("讀取資料夾…"),uiStyle,foreground.copy(alpha=.65f),accent,nativeTextStyle(fontSize=13.sp),resumed&&!reducedMotion)
-                    }
-                }
                 if(bannerNotice.isNotEmpty()){
                     Box(Modifier.padding(horizontal=nativeListSideMargin,vertical=3.dp)){
                         Box(Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).background(Color(0xFF10B981).copy(alpha=.16f)).padding(horizontal=12.dp,vertical=8.dp)){
@@ -332,14 +337,16 @@ fun NativePathPicker(state: JSONObject, foreground: Color, background: Color, ac
                     .border(1.dp,dockBorder,RoundedCornerShape(999.dp))
                     .padding(start=18.dp,end=10.dp,top=10.dp,bottom=10.dp),
                     verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(10.dp)) {
-                    BasicText(hintText,Modifier.weight(1f),
+                    if (showReading) Box(Modifier.weight(1f)) {
+                        NativeLoadingStatus(label("讀取資料夾…"),uiStyle,surfaceInk,accent,nativeTextStyle(fontSize=13.sp),resumed&&!reducedMotion)
+                    } else BasicText(hintText,Modifier.weight(1f),
                         style=nativeTextStyle(color=surfaceInk,fontSize=13.sp,fontWeight=FontWeight.Medium),
                         maxLines=2,overflow=TextOverflow.Ellipsis)
                     Box(Modifier.clip(RoundedCornerShape(999.dp))
-                        .background(confirmBg.copy(alpha=if(confirmEnabled)1f else .4f))
+                        .background(confirmBg.copy(alpha=if(confirmVisible)1f else .4f))
                         .clickable(enabled=confirmEnabled,role=Role.Button){action("confirm")}
                         .padding(horizontal=18.dp,vertical=10.dp),contentAlignment=Alignment.Center) {
-                        BasicText(label("確認選擇"),style=nativeTextStyle(color=confirmFg.copy(alpha=if(confirmEnabled)1f else .7f),fontSize=14.sp,fontWeight=FontWeight.SemiBold),maxLines=1)
+                        BasicText(label("確認選擇"),style=nativeTextStyle(color=confirmFg.copy(alpha=if(confirmVisible)1f else .7f),fontSize=14.sp,fontWeight=FontWeight.SemiBold),maxLines=1)
                     }
                 }
             }
@@ -460,7 +467,10 @@ fun NativePathPicker(state: JSONObject, foreground: Color, background: Color, ac
                     item { Spacer(Modifier.height(footerPadding)) }
                 }
             }
-        } else NativeNavHost(directory.path,directory,reducedMotion,Modifier.fillMaxSize(),
+        } else key(hasParent) {
+            // Reset the nested history at the filesystem boundary instead of replaying
+            // each visited directory as a separate pop when reaching the root.
+            NativeNavHost(directory.path,directory,reducedMotion,Modifier.fillMaxSize(),
             backRoute=directory.parent.takeIf{it!=directory.path}.orEmpty(),previewBack=!loading,
             root=!hasParent,boundaryBack=ownsDirectoryBack,
             onBack={if(onBack!=null)onBack()else send("back")}) { listing ->
@@ -475,10 +485,10 @@ fun NativePathPicker(state: JSONObject, foreground: Color, background: Color, ac
                         val curCovered=isCoveredByAncestor(listing.path)
                         val curSelected=isPathSelected(listing.path)
                         val curSub=if(curCovered)"${listing.path} · ${label("已由上層涵蓋")}" else listing.path
-                        PickerRow(label("選擇目前資料夾"),curSub,true,false,curSelected||curCovered,active&&!curCovered,surfaceInk,card,accent,uiStyle,label("選取"),label("開啟資料夾"),label("備份集"),{action("select",listing.path)},{action("select",listing.path)},showArrow=false)
+                        PickerRow(label("選擇目前資料夾"),curSub,true,false,curSelected||curCovered,active&&!curCovered,surfaceInk,card,accent,uiStyle,label("選取"),label("開啟資料夾"),label("備份集"),{action("select",listing.path)},{action("select",listing.path)},showArrow=false,available=!curCovered)
                     }
                     if(listing.parent.isNotEmpty()&&listing.parent!=listing.path) item {
-                        PickerRow(label("上一層"),listing.parent,true,false,null,active,surfaceInk,card,accent,uiStyle,label("選取"),label("開啟資料夾"),label("備份集"),{action("open",listing.parent)},{},returnArrow=true)
+                        PickerRow(label("上一層"),listing.parent,true,false,null,active,surfaceInk,card,accent,uiStyle,label("選取"),label("開啟資料夾"),label("備份集"),{action("open",listing.parent)},{},returnArrow=true,available=true)
                     }
                     items(visibleEntries,key={it.getString("path")}) { entry ->
                         val path=entry.getString("path")
@@ -500,6 +510,7 @@ fun NativePathPicker(state: JSONObject, foreground: Color, background: Color, ac
                             backupSet=isBackupSet,
                             checked=if(isDirectory!=files)(entrySelected||coveredByParent) else null,
                             enabled=active&&(isDirectory||files)&&!coveredByParent,
+                            available=(isDirectory||files)&&!coveredByParent,
                             foreground=surfaceInk,
                             card=card,
                             accent=accent,
@@ -527,6 +538,7 @@ fun NativePathPicker(state: JSONObject, foreground: Color, background: Color, ac
                 }
             }
         }
+        }
     }
 }
 
@@ -549,7 +561,8 @@ private fun PickerRow(
     toggle:()->Unit,
     onMore:(()->Unit)?=null,
     showArrow:Boolean=directory,
-    returnArrow:Boolean=false
+    returnArrow:Boolean=false,
+    available:Boolean=enabled
 ) {
     val isDark=foreground.luminance()>.5f
     val uiScale=LocalNativeUiScale.current
@@ -573,23 +586,23 @@ private fun PickerRow(
                 }
             },
             supportingContent=if(subtitle.isEmpty())null else {{androidx.compose.material3.Text(subtitle,maxLines=1,overflow=TextOverflow.Ellipsis,style=androidx.compose.material3.MaterialTheme.typography.bodySmall.copy(fontSize=androidx.compose.material3.MaterialTheme.typography.bodySmall.fontSize*uiScale))}},
-            leadingContent=nativeSettingIconSlot(enabled),
+            leadingContent=nativeSettingIconSlot(available),
             verticalAlignment=Alignment.CenterVertically,
             colors=androidx.compose.material3.ListItemDefaults.colors(containerColor=Color.Transparent,
-                contentColor=androidx.compose.material3.MaterialTheme.colorScheme.onSurface.copy(alpha=if(enabled)1f else .38f),
-                supportingContentColor=androidx.compose.material3.MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha=if(enabled)1f else .38f)),
+                contentColor=androidx.compose.material3.MaterialTheme.colorScheme.onSurface.copy(alpha=if(available)1f else .38f),
+                supportingContentColor=androidx.compose.material3.MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha=if(available)1f else .38f)),
             modifier=Modifier.weight(1f).clickable(enabled=enabled,onClick=rowClick))
         else Row(Modifier.weight(1f).clickable(enabled=enabled,role=Role.Button,onClick=rowClick).padding(start=14.dp,top=10.dp,bottom=10.dp,end=4.dp),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(12.dp)){
-            nativeSettingIconSlot(enabled)?.invoke()
+            nativeSettingIconSlot(available)?.invoke()
             Column(Modifier.weight(1f),verticalArrangement=Arrangement.spacedBy(2.dp)){
                 Row(verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(6.dp)){
-                    BasicText(name,Modifier.weight(1f,fill=false),style=nativeTextStyle(color=foreground.copy(alpha=if(enabled)1f else .4f),fontSize=15.sp,fontWeight=FontWeight.Medium,scale=uiScale),maxLines=1,overflow=TextOverflow.Ellipsis)
+                    BasicText(name,Modifier.weight(1f,fill=false),style=nativeTextStyle(color=foreground.copy(alpha=if(available)1f else .4f),fontSize=15.sp,fontWeight=FontWeight.Medium,scale=uiScale),maxLines=1,overflow=TextOverflow.Ellipsis)
                     if(backupSet)Box(Modifier.clip(RoundedCornerShape(999.dp)).background(badgeBg).padding(horizontal=7.dp,vertical=2.dp)){
                         BasicText(backupBadgeLabel,style=nativeTextStyle(color=badgeFg,fontSize=10.sp,fontWeight=FontWeight.SemiBold,scale=uiScale),maxLines=1)
                     }
                 }
                 if(subtitle.isNotEmpty()){
-                    BasicText(subtitle,style=nativeTextStyle(color=foreground.copy(alpha=if(enabled).58f else .3f),fontSize=12.sp,scale=uiScale),maxLines=1,overflow=TextOverflow.Ellipsis)
+                    BasicText(subtitle,style=nativeTextStyle(color=foreground.copy(alpha=if(available).58f else .3f),fontSize=12.sp,scale=uiScale),maxLines=1,overflow=TextOverflow.Ellipsis)
                 }
             }
         }
@@ -597,14 +610,14 @@ private fun PickerRow(
         if(onMore!=null){
             val moreCtx=androidx.compose.ui.platform.LocalContext.current
             Box(Modifier.clip(RoundedCornerShape(10.dp)).clickable(enabled=enabled,role=Role.Button,onClick=onMore).semantics{contentDescription="${NativeLanguage.text(moreCtx,"更多操作")} $name"}.sizeIn(minWidth=48.dp,minHeight=48.dp),contentAlignment=Alignment.Center){
-                BasicText("⋮",style=nativeTextStyle(color=foreground.copy(alpha=if(enabled).65f else .3f),fontSize=18.sp,fontWeight=FontWeight.Bold))
+                BasicText("⋮",style=nativeTextStyle(color=foreground.copy(alpha=if(available).65f else .3f),fontSize=18.sp,fontWeight=FontWeight.Bold))
             }
         }
         if(checked!=null)Box(Modifier.toggleable(value=checked,enabled=enabled,role=Role.Checkbox,onValueChange={toggle()}).semantics{contentDescription="$selectLabel $name"}.sizeIn(minWidth=48.dp,minHeight=48.dp).padding(10.dp),contentAlignment=Alignment.Center) {
-            if(LocalNativeMaterial.current)androidx.compose.material3.Checkbox(checked=checked,onCheckedChange=null,enabled=enabled,modifier=Modifier.clearAndSetSemantics{})
+            if(LocalNativeMaterial.current)androidx.compose.material3.Checkbox(checked=checked,onCheckedChange=null,enabled=available,modifier=Modifier.clearAndSetSemantics{})
             else top.yukonga.miuix.kmp.basic.Checkbox(
             state=if(checked)androidx.compose.ui.state.ToggleableState.On else androidx.compose.ui.state.ToggleableState.Off,
-            onClick=null,enabled=enabled,modifier=Modifier.drawBehind { if(!checked)drawCircle(foreground.copy(alpha=if(enabled) .6f else .3f),radius=(size.minDimension/2-1.dp.toPx()).coerceAtLeast(0f),style=Stroke(2.dp.toPx())) }.clearAndSetSemantics{},
+            onClick=null,enabled=available,modifier=Modifier.drawBehind { if(!checked)drawCircle(foreground.copy(alpha=if(available) .6f else .3f),radius=(size.minDimension/2-1.dp.toPx()).coerceAtLeast(0f),style=Stroke(2.dp.toPx())) }.clearAndSetSemantics{},
             colors=top.yukonga.miuix.kmp.basic.CheckboxColors(Color.White,foreground.copy(alpha=.5f),Color.White.copy(alpha=.4f),foreground.copy(alpha=.2f),accent,Color.Transparent,accent.copy(alpha=.4f),Color.Transparent))
         }
         if(showArrow)NativeDialogButton("",uiStyle,foreground,Color.Transparent,nativeTextStyle(fontSize=24.sp),enabled,Modifier.sizeIn(minWidth=48.dp,minHeight=48.dp).semantics{contentDescription="$openLabel $name"},navigation=true,returnArrow=returnArrow,onClick=open)

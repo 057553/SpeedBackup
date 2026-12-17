@@ -126,6 +126,7 @@ final class NativeApi implements AutoCloseable {
             }
             return text;
         } catch (IOException e) {
+            if(e instanceof UnixHttpConnection.RequestCancelled)throw e;
             java.util.function.Consumer<String> sink=diagnostic;
             if(sink!=null&&!"diagnostic".equals(route))try{sink.accept("native-transport:"+route+":"+(e instanceof UnixHttpConnection.TransportFailure?((UnixHttpConnection.TransportFailure)e).detail:e instanceof ApiFailure?Integer.toString(((ApiFailure)e).status):e.getClass().getSimpleName()));}catch(RuntimeException ignored){}
             throw e;

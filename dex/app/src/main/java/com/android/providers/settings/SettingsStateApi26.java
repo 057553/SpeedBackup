@@ -164,6 +164,12 @@ public class SettingsStateApi26 implements SettingsState {
 
     @GuardedBy("mLock")
     private boolean mDirty;
+    private boolean deferPersist;
+
+    @Override
+    public void deferUntilExplicitPersistLocked() {
+        deferPersist = true;
+    }
 
     @GuardedBy("mLock")
     private boolean mWriteScheduled;
@@ -301,11 +307,12 @@ public class SettingsStateApi26 implements SettingsState {
         // If dirty then we have a write already scheduled.
         if (!mDirty) {
             mDirty = true;
-            persistSyncLocked();
+            if (!deferPersist) persistSyncLocked();
         }
     }
 
     public void persistSyncLocked() {
+        deferPersist = false;
         mHandler.removeMessages(MyHandler.MSG_PERSIST_SETTINGS);
         if (mDirty) doWriteState();
     }
@@ -339,7 +346,21 @@ public class SettingsStateApi26 implements SettingsState {
         }
     }
 
-    private void doWriteState() {
+    @Override public java.util.Map<String, String> valuesLocked() {
+        java.util.Map<String, String> result = new java.util.HashMap<>();
+        for (int i = 0; i < mSettings.size(); i++)
+            result.put(mSettings.keyAt(i), mSettings.valueAt(i).getValue());
+        return result;
+    }
+
+    @Override public void stageLocked(File target) {
+        if (!deferPersist || !mDirty) throw new IllegalStateException("no staged changes");
+        doWriteState(target);
+    }
+
+    private void doWriteState() { doWriteState(null); }
+
+    private void doWriteState(File stage) {
         boolean wroteState = false;
         final int version;
         final ArrayMap<String, Setting> settings;
@@ -359,7 +380,7 @@ public class SettingsStateApi26 implements SettingsState {
             AtomicFile destination = new AtomicFile(mStatePersistFile);
             FileOutputStream out = null;
             try {
-                out = destination.startWrite();
+                out = stage == null ? destination.startWrite() : new FileOutputStream(stage);
 
                 XmlSerializer serializer = Xml.newSerializer();
                 serializer.setOutput(out, StandardCharsets.UTF_8.name());
@@ -385,7 +406,12 @@ public class SettingsStateApi26 implements SettingsState {
 
                 serializer.endTag(null, TAG_SETTINGS);
                 serializer.endDocument();
-                destination.finishWrite(out);
+                if (stage == null) destination.finishWrite(out);
+                else {
+                    out.flush();
+                    out.getFD().sync();
+                    out.close();
+                }
 
                 wroteState = true;
 
@@ -394,7 +420,7 @@ public class SettingsStateApi26 implements SettingsState {
                 }
             } catch (Throwable t) {
                 Log.e(LOG_TAG, "Failed to write settings, restoring backup", t);
-                destination.failWrite(out);
+                if (stage == null) destination.failWrite(out);
                 synchronized (mLock) { mDirty = true; }
                 throw new IllegalStateException("Settings persistence failed", t);
             } finally {

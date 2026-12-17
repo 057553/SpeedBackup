@@ -1,4 +1,5 @@
 import java.util.Properties
+import java.security.MessageDigest
 
 plugins {
  id("com.android.application")
@@ -9,6 +10,9 @@ val releaseMetadata = Properties().apply {
  rootProject.file("../dex/release-version.properties").inputStream().use { load(it) }
 }
 val projectRelease = releaseMetadata.getProperty("build")
+// Pin the same file that prepareBackend packages. Reconfigure on native rebuilds.
+val nativeBytes = providers.fileContents(rootProject.layout.projectDirectory.file("../tools/speednative")).asBytes.get()
+val nativeSha256 = MessageDigest.getInstance("SHA-256").digest(nativeBytes).joinToString("") { "%02x".format(it) }
 android {
  namespace = "io.github.yawasau.speedbackup.webview"
  compileSdkVersion("android-37.2")
@@ -17,6 +21,8 @@ android {
  buildFeatures { compose = true; buildConfig = true }
  defaultConfig {
   ndk { abiFilters += "arm64-v8a" }
+  buildConfigField("long", "NATIVE_BYTES", nativeBytes.size.toString() + "L")
+  buildConfigField("String", "NATIVE_SHA256", "\"$nativeSha256\"")
   buildConfigField("int", "PROJECT_BUILD", projectRelease.removePrefix("v").toInt().toString()) }
  buildTypes { release { isMinifyEnabled = true; isShrinkResources = true; proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt")) } }
  compileOptions { sourceCompatibility = JavaVersion.VERSION_21; targetCompatibility = JavaVersion.VERSION_21 }
@@ -24,7 +30,7 @@ android {
 kotlin { compilerOptions { jvmTarget.set(org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_21) } }
 val prepareBackend by tasks.registering(Sync::class) {
  val backend = rootProject.file("../tools")
- val names = listOf("speednative","classes.dex","tools.sh","busybox","cmd","dex_check.sh","find","keycheck","smbclient","soc.json","tar","zstd")
+ val names = listOf("speednative","classes.dex","smbclient","soc.json","tar","zstd")
  doFirst { names.forEach { check(backend.resolve(it).isFile) { "Missing backend file $it" } } }
  from(backend) {
   include(names)
@@ -32,7 +38,7 @@ val prepareBackend by tasks.registering(Sync::class) {
   // AAPT stores .dex entries uncompressed. The backend Dex runs only after extraction.
   rename { name -> if (name == "classes.dex") "classes.dex.payload" else name }
  }
- from(rootProject.files("../start.sh","../backup_settings.json")) { into("backend") }
+ from(rootProject.files("../backup_settings.json")) { into("backend") }
  into(layout.buildDirectory.dir("generated/backendAssets"))
 }
 android.sourceSets["main"].assets.srcDir(layout.buildDirectory.dir("generated/backendAssets").get().asFile)
@@ -57,14 +63,14 @@ dependencies {
  implementation("androidx.compose.material:material-icons-extended:1.7.8")
  implementation("com.materialkolor:material-kolor-material3:6.1.0")
  implementation("com.github.topjohnwu.libsu:core:6.0.0-4910d8dc-SNAPSHOT")
- implementation("top.yukonga.miuix.kmp:miuix-ui-android:0.9.5-d15a2e2-sb2-SNAPSHOT")
- implementation("top.yukonga.miuix.kmp:miuix-preference-android:0.9.5-d15a2e2-sb2-SNAPSHOT")
+ implementation("top.yukonga.miuix.kmp:miuix-ui-android:0.9.5-25f832f-sb3-SNAPSHOT")
+ implementation("top.yukonga.miuix.kmp:miuix-preference-android:0.9.5-25f832f-sb3-SNAPSHOT")
  implementation("top.yukonga.miuix.kmp:miuix-icons-android:0.9.5-b00169b-sb1-SNAPSHOT")
- implementation("top.yukonga.miuix.kmp:miuix-nav-android:0.9.5-d15a2e2-sb2-SNAPSHOT")
+ implementation("top.yukonga.miuix.kmp:miuix-nav-android:0.9.5-25f832f-sb3-SNAPSHOT")
  implementation("com.materialkolor:material-color-utilities:6.1.0")
  implementation("io.github.kyant0:shapes-android:1.2.1")
- implementation("androidx.compose.foundation:foundation:1.12.1")
- implementation("androidx.compose.animation:animation:1.12.1")
+ implementation("androidx.compose.foundation:foundation:1.13.1")
+ implementation("androidx.compose.animation:animation:1.13.1")
  implementation("androidx.activity:activity-compose:1.13.0")
  implementation("io.github.kyant0:backdrop-android:2.0.2")
 }
@@ -78,34 +84,34 @@ dependencies { constraints {
  implementation("androidx.collection:collection:1.7.0")
  implementation("androidx.collection:collection-jvm:1.7.0")
  implementation("androidx.collection:collection-ktx:1.7.0")
- implementation("androidx.compose.animation:animation:1.12.1")
- implementation("androidx.compose.animation:animation-android:1.12.1")
- implementation("androidx.compose.animation:animation-core:1.12.1")
- implementation("androidx.compose.animation:animation-core-android:1.12.1")
- implementation("androidx.compose.foundation:foundation:1.12.1")
- implementation("androidx.compose.foundation:foundation-android:1.12.1")
- implementation("androidx.compose.foundation:foundation-layout:1.12.1")
- implementation("androidx.compose.foundation:foundation-layout-android:1.12.1")
- implementation("androidx.compose.runtime:runtime:1.12.1")
- implementation("androidx.compose.runtime:runtime-android:1.12.1")
- implementation("androidx.compose.runtime:runtime-annotation:1.12.1")
- implementation("androidx.compose.runtime:runtime-annotation-android:1.12.1")
- implementation("androidx.compose.runtime:runtime-retain:1.12.1")
- implementation("androidx.compose.runtime:runtime-retain-android:1.12.1")
- implementation("androidx.compose.runtime:runtime-saveable:1.12.1")
- implementation("androidx.compose.runtime:runtime-saveable-android:1.12.1")
- implementation("androidx.compose.ui:ui:1.12.1")
- implementation("androidx.compose.ui:ui-android:1.12.1")
- implementation("androidx.compose.ui:ui-geometry:1.12.1")
- implementation("androidx.compose.ui:ui-geometry-android:1.12.1")
- implementation("androidx.compose.ui:ui-graphics:1.12.1")
- implementation("androidx.compose.ui:ui-graphics-android:1.12.1")
- implementation("androidx.compose.ui:ui-text:1.12.1")
- implementation("androidx.compose.ui:ui-text-android:1.12.1")
- implementation("androidx.compose.ui:ui-unit:1.12.1")
- implementation("androidx.compose.ui:ui-unit-android:1.12.1")
- implementation("androidx.compose.ui:ui-util:1.12.1")
- implementation("androidx.compose.ui:ui-util-android:1.12.1")
+ implementation("androidx.compose.animation:animation:1.13.1")
+ implementation("androidx.compose.animation:animation-android:1.13.1")
+ implementation("androidx.compose.animation:animation-core:1.13.1")
+ implementation("androidx.compose.animation:animation-core-android:1.13.1")
+ implementation("androidx.compose.foundation:foundation:1.13.1")
+ implementation("androidx.compose.foundation:foundation-android:1.13.1")
+ implementation("androidx.compose.foundation:foundation-layout:1.13.1")
+ implementation("androidx.compose.foundation:foundation-layout-android:1.13.1")
+ implementation("androidx.compose.runtime:runtime:1.13.1")
+ implementation("androidx.compose.runtime:runtime-android:1.13.1")
+ implementation("androidx.compose.runtime:runtime-annotation:1.13.1")
+ implementation("androidx.compose.runtime:runtime-annotation-android:1.13.1")
+ implementation("androidx.compose.runtime:runtime-retain:1.13.1")
+ implementation("androidx.compose.runtime:runtime-retain-android:1.13.1")
+ implementation("androidx.compose.runtime:runtime-saveable:1.13.1")
+ implementation("androidx.compose.runtime:runtime-saveable-android:1.13.1")
+ implementation("androidx.compose.ui:ui:1.13.1")
+ implementation("androidx.compose.ui:ui-android:1.13.1")
+ implementation("androidx.compose.ui:ui-geometry:1.13.1")
+ implementation("androidx.compose.ui:ui-geometry-android:1.13.1")
+ implementation("androidx.compose.ui:ui-graphics:1.13.1")
+ implementation("androidx.compose.ui:ui-graphics-android:1.13.1")
+ implementation("androidx.compose.ui:ui-text:1.13.1")
+ implementation("androidx.compose.ui:ui-text-android:1.13.1")
+ implementation("androidx.compose.ui:ui-unit:1.13.1")
+ implementation("androidx.compose.ui:ui-unit-android:1.13.1")
+ implementation("androidx.compose.ui:ui-util:1.13.1")
+ implementation("androidx.compose.ui:ui-util-android:1.13.1")
  implementation("androidx.concurrent:concurrent-futures:1.3.0")
  implementation("androidx.core:core:1.19.1")
  implementation("androidx.core:core-ktx:1.19.1")
@@ -152,32 +158,32 @@ dependencies { constraints {
  implementation("org.jetbrains.androidx.lifecycle:lifecycle-runtime-compose:2.11.0")
  implementation("org.jetbrains.androidx.savedstate:savedstate:1.4.0")
  implementation("org.jetbrains.androidx.savedstate:savedstate-compose:1.4.0")
- implementation("org.jetbrains.compose.animation:animation:1.12.2")
- implementation("org.jetbrains.compose.animation:animation-android:1.12.2")
- implementation("org.jetbrains.compose.animation:animation-core:1.12.2")
- implementation("org.jetbrains.compose.animation:animation-core-android:1.12.2")
- implementation("org.jetbrains.compose.foundation:foundation:1.12.2")
- implementation("org.jetbrains.compose.foundation:foundation-android:1.12.2")
- implementation("org.jetbrains.compose.foundation:foundation-layout:1.12.2")
- implementation("org.jetbrains.compose.foundation:foundation-layout-android:1.12.2")
+ implementation("org.jetbrains.compose.animation:animation:1.13.0")
+ implementation("org.jetbrains.compose.animation:animation-android:1.13.0")
+ implementation("org.jetbrains.compose.animation:animation-core:1.13.0")
+ implementation("org.jetbrains.compose.animation:animation-core-android:1.13.0")
+ implementation("org.jetbrains.compose.foundation:foundation:1.13.0")
+ implementation("org.jetbrains.compose.foundation:foundation-android:1.13.0")
+ implementation("org.jetbrains.compose.foundation:foundation-layout:1.13.0")
+ implementation("org.jetbrains.compose.foundation:foundation-layout-android:1.13.0")
  implementation("org.jetbrains.compose.material:material-ripple:1.13.0")
  implementation("org.jetbrains.compose.material:material-ripple-android:1.13.0")
- implementation("org.jetbrains.compose.runtime:runtime:1.12.2")
- implementation("org.jetbrains.compose.runtime:runtime-android:1.12.2")
- implementation("org.jetbrains.compose.runtime:runtime-saveable:1.12.2")
- implementation("org.jetbrains.compose.runtime:runtime-saveable-android:1.12.2")
- implementation("org.jetbrains.compose.ui:ui:1.12.2")
- implementation("org.jetbrains.compose.ui:ui-android:1.12.2")
- implementation("org.jetbrains.compose.ui:ui-geometry:1.12.2")
- implementation("org.jetbrains.compose.ui:ui-geometry-android:1.12.2")
- implementation("org.jetbrains.compose.ui:ui-graphics:1.12.2")
- implementation("org.jetbrains.compose.ui:ui-graphics-android:1.12.2")
- implementation("org.jetbrains.compose.ui:ui-text:1.12.2")
- implementation("org.jetbrains.compose.ui:ui-text-android:1.12.2")
- implementation("org.jetbrains.compose.ui:ui-unit:1.12.2")
- implementation("org.jetbrains.compose.ui:ui-unit-android:1.12.2")
- implementation("org.jetbrains.compose.ui:ui-util:1.12.2")
- implementation("org.jetbrains.compose.ui:ui-util-android:1.12.2")
+ implementation("org.jetbrains.compose.runtime:runtime:1.13.0")
+ implementation("org.jetbrains.compose.runtime:runtime-android:1.13.0")
+ implementation("org.jetbrains.compose.runtime:runtime-saveable:1.13.0")
+ implementation("org.jetbrains.compose.runtime:runtime-saveable-android:1.13.0")
+ implementation("org.jetbrains.compose.ui:ui:1.13.0")
+ implementation("org.jetbrains.compose.ui:ui-android:1.13.0")
+ implementation("org.jetbrains.compose.ui:ui-geometry:1.13.0")
+ implementation("org.jetbrains.compose.ui:ui-geometry-android:1.13.0")
+ implementation("org.jetbrains.compose.ui:ui-graphics:1.13.0")
+ implementation("org.jetbrains.compose.ui:ui-graphics-android:1.13.0")
+ implementation("org.jetbrains.compose.ui:ui-text:1.13.0")
+ implementation("org.jetbrains.compose.ui:ui-text-android:1.13.0")
+ implementation("org.jetbrains.compose.ui:ui-unit:1.13.0")
+ implementation("org.jetbrains.compose.ui:ui-unit-android:1.13.0")
+ implementation("org.jetbrains.compose.ui:ui-util:1.13.0")
+ implementation("org.jetbrains.compose.ui:ui-util-android:1.13.0")
  implementation("org.jetbrains.kotlin:kotlin-stdlib:2.5.0")
  implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.11.0")
  implementation("org.jetbrains.kotlinx:kotlinx-coroutines-bom:1.11.0")
@@ -189,3 +195,16 @@ dependencies { constraints {
  implementation("org.jetbrains:annotations:26.1.0")
  implementation("org.jspecify:jspecify:1.0.1")
 } }
+
+// Build the small, in-process arm64 motion library independently of the root tools.
+val eyeSdk = androidComponents.sdkComponents.sdkDirectory
+val eyeOutput = layout.buildDirectory.dir("generated/eye")
+val buildCrimson by tasks.registering(Exec::class) {
+ val src = file("src/main/crimson")
+ val so = eyeOutput.get().file("arm64-v8a/libcrimson.so").asFile
+ inputs.dir(src)
+ outputs.file(so)
+ commandLine("python", src.resolve("build_eye.py"), eyeSdk.get().asFile, so)
+}
+android.sourceSets["main"].jniLibs.srcDir(eyeOutput.get().asFile)
+tasks.named("preBuild") { dependsOn(buildCrimson) }

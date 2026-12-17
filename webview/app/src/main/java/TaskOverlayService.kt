@@ -91,7 +91,6 @@ internal object TaskOverlayState {
             snapshot = next
             appInForeground = foreground
         }
-        LiveUpdateNotifier.update(app, next)
         reconcile(app)
     }
 
@@ -108,7 +107,6 @@ internal object TaskOverlayState {
         synchronized(lock) {
             snapshot = TaskOverlaySnapshot(active = false)
         }
-        LiveUpdateNotifier.cancel(app, preserveTerminal = true)
         reconcile(app)
     }
 
@@ -220,6 +218,7 @@ class TaskOverlayService : Service() {
             .setSmallIcon(android.R.drawable.ic_menu_info_details)
             .setContentTitle("SpeedBackup")
             .setContentText(t("任務懸浮藥丸顯示中"))
+            .setContentIntent(WorkGuardService.workTap(this, NOTIFICATION_ID))
             .setOngoing(true)
             .setOnlyAlertOnce(true)
             .addAction(Notification.Action.Builder(null, t("隱藏"), stopIntent).build())
@@ -665,10 +664,13 @@ class TaskOverlayService : Service() {
             }
         }
         val pct = s.percent.coerceIn(0, 100)
+        val isStopping = (s.isTerminal && !s.isDone && !s.isError) || s.modeLabel.contains("停止") || s.modeLabel.contains("取消")
+        val isRestore = s.modeLabel.contains("還原") || s.modeLabel.contains("还原") || s.modeLabel.contains("恢復") || s.modeLabel.contains("恢复")
         val accent = when {
-            s.isError -> 0xFFFB7185.toInt()
-            s.isDone -> 0xFF34D399.toInt()
-            else -> 0xFF38BDF8.toInt()
+            s.isError -> 0xFFEF4444.toInt()
+            isStopping -> 0xFF64748B.toInt()
+            s.isDone || isRestore -> 0xFF10B981.toInt()
+            else -> 0xFF277AF7.toInt()
         }
 
         if (!expanded) {
@@ -684,9 +686,10 @@ class TaskOverlayService : Service() {
         // Expanded card
         cardMode.text = t(s.modeLabel)
         val modeBg = when {
-            s.isError -> 0x2EFB7185
-            s.isDone -> 0x2E34D399
-            else -> 0x2938BDF8
+            s.isError -> 0x2EEF4444
+            isStopping -> 0x2E64748B
+            s.isDone || isRestore -> 0x2E10B981
+            else -> 0x29277AF7
         }
         cardMode.setTextColor(accent)
         cardModeBg.setColor(modeBg)

@@ -70,8 +70,6 @@ public final class SpeedBackupRootDaemon {
         System.out.println("  capability: dex.process_observer.watch.v1");
         System.out.println("  capability: dex.process_observer.guard.v2");
         System.out.println("  capability: dex.process_observer.pre_guard.v3");
-        System.out.println("  capability: dex.app_wake_block.v1");
-        System.out.println("  capability: dex.process_observer.integrated_wake_block.v1");
         System.out.println("  capability: dex.app_kill.context.v1");
         System.out.println("  capability: dex.process_observer.task_stack.v1");
         System.out.println("  capability: dex.process_observer.debounce.v1");
@@ -90,14 +88,12 @@ public final class SpeedBackupRootDaemon {
         System.out.println("  capability: dex.process_observer.cgroup_freeze_reuse_all_alive_pids.v1");
         System.out.println("  capability: dex.process_observer.cgroup_stale_token_prune.v1");
         System.out.println("  capability: dex.process_observer.high_risk_top_fast_freeze.v1");
-        System.out.println("  capability: dex.app_wake_block.persistent_state.v1");
         System.out.println("  capability: dex.app_wake_block.persistent_restore.v1");
         System.out.println("  capability: dex.app_wake_block.restore_verify.v1");
         System.out.println("  capability: dex.app_wake_block.persistent_cleanup.v1");
         System.out.println("  capability: dex.app_wake_block.state_delete_verify.v1");
         System.out.println("  capability: dex.app_wake_block.cleanup_force_zero_ttl.v1");
         System.out.println("  capability: dex.app_wake_block.cleanup_restore_failed_retain_state.v1");
-        System.out.println("  capability: dex.app_wake_block.snapshot_unsafe_refuse_apply.v1");
         System.out.println("  capability: dex.daemon.read_exactly.body_limit.v1");
         System.out.println("  capability: dex.daemon.token_seed_shared.v1");
         System.out.println("  capability: dex.notification.peer_credentials_uid.v1");
@@ -131,14 +127,12 @@ public final class SpeedBackupRootDaemon {
         System.out.println("  capability: dex.cgroup_freezer.primary_app_scope_package_freeze.v1");
         System.out.println("  capability: dex.cgroup_freezer.primary_app_scope_refresh.v1");
         System.out.println("  capability: dex.process_observer.primary_cgroup_refresh.v1");
-        System.out.println("  capability: dex.process_observer.wake_block_stop_defer_to_app_scope.v1");
         System.out.println("  capability: dex.cgroup_freezer.daemon_parent_control.v1");
         System.out.println("  capability: dex.cgroup_freezer.binder_freeze_optional.v1");
         System.out.println("  capability: dex.cgroup_freezer.native_scan_package_optional.v1");
         System.out.println("  capability: dex.cgroup_freezer.v1_fallback_optional.v1");
         System.out.println("  capability: dex.process_observer.smart_policy.v1");
         System.out.println("  capability: dex.app_wake_block.token_match_guard.v1");
-        System.out.println("  capability: dex.app_wake_block.token_epoch.v1");
         System.out.println("  capability: dex.process_observer.token_epoch.v1");
         System.out.println("  capability: dex.process_observer.stop_missing_restore.v1");
         System.out.println("  capability: dex.app_kill.verify.v1");
@@ -177,6 +171,10 @@ public final class SpeedBackupRootDaemon {
                 "SPEEDBACKUP_ROOT_DAEMON_READY_UNIX " + socketPath,
                 true,
                 SpeedBackupRootDaemon::handleClient, () -> {
+                    Thread updateWatch = new Thread(AppListReturn::watchHostUpdates, "host-watch");
+                    updateWatch.setDaemon(true);
+                    updateWatch.start();
+                    SsaidUtil.resumeWatches();
                     if("1".equals(System.getenv("SPEEDBACKUP_NATIVE_PREWARM_ENABLED"))) {
                         String result = CgroupFreezeUtil.ensureNativeDaemonForBatch("root-daemon-ready");
                         if (OperationResult.exitCode(result, "cgroup-daemon-ensure") == 0)
@@ -195,6 +193,34 @@ public final class SpeedBackupRootDaemon {
         }
     }
 
+    // Limit a stalled server to one stats request. Never log its credentials.
+    private static final java.util.concurrent.atomic.AtomicBoolean statsBusy =
+            new java.util.concurrent.atomic.AtomicBoolean();
+
+    private static void snapshot(String op, InputStream in, OutputStream out) throws IOException {
+        String reply;
+        try {
+            int size = Integer.parseInt(DaemonBootstrap.readUtf8Line(in));
+            if (size < 0 || size > 16384) throw new IOException("snapshot length");
+            String value = new String(DaemonBootstrap.readExactly(in, size), java.nio.charset.StandardCharsets.UTF_8);
+            switch (op) {
+                case "apk-min-sdk": reply = Integer.toString(ApkMinimumSdk.read(value)); break;
+                case "apk-identity": reply = HiddenApiUtil.archiveIdentity(value); break;
+                case "ui-theme": reply = AppListTheme.snapshot(); break;
+                case "webdav-stats":
+                    if (!statsBusy.compareAndSet(false, true)) throw new IOException("busy");
+                    try { reply = WebDavUtil.statsSnapshot(value); }
+                    finally { statsBusy.set(false); }
+                    break;
+                default: throw new IOException("snapshot");
+            }
+        } catch (Exception | LinkageError failure) {
+            DaemonBootstrap.writeResult(out, 1, "FAIL", "SNAPSHOT_UNAVAILABLE\n");
+            return;
+        }
+        DaemonBootstrap.writeResult(out, 0, "OK", reply);
+    }
+
     private static void handleClient(LocalSocket client) throws Exception {
         try (LocalSocket c = client) {
             if (peerUid(c, -1) != 0) throw new SecurityException("root peer required");
@@ -205,8 +231,18 @@ public final class SpeedBackupRootDaemon {
             in.unread(first);
             OutputStream out = c.getOutputStream();
             String namespace = DaemonBootstrap.readUtf8Line(in).trim();
+            if ("recover-idle-freezer".equals(namespace)) {
+                boolean ready = CgroupFreezeUtil.recoverIdleFreezer();
+                DaemonBootstrap.writeResult(out, 0, "OK", ready ? "READY\n" : "SKIPPED\n");
+                return;
+            }
             if ("ping".equals(namespace)) {
                 DaemonBootstrap.writeResult(out, 0, "OK", "PONG\n");
+                return;
+            }
+            if ("apk-min-sdk".equals(namespace) || "apk-identity".equals(namespace)
+                    || "ui-theme".equals(namespace) || "webdav-stats".equals(namespace)) {
+                snapshot(namespace, in, out);
                 return;
             }
             if ("ui-socket-metadata".equals(namespace)) {

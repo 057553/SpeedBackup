@@ -27,6 +27,7 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -110,7 +111,9 @@ internal fun NativeScheduleView(
     val hasList = sched.optBoolean("hasList", false)
     val hasMainList = sched.optBoolean("hasMainList", false)
     val mainListCount = sched.optInt("mainListCount", 0)
-    val lastResult = t(sched.optString("result", ""))
+    val lastResult = t(sched.optString("result", "").replace(
+        "已略過，條件未達成（75）", "已略過，舊版未記錄具體原因（75）"
+    ))
     val daemonRunning = sched.optBoolean("daemonRunning", false)
     val saving = sched.optBoolean("saving", false)
     val errorMsg = sched.optString("error", "")
@@ -313,7 +316,7 @@ internal fun NativeScheduleView(
             }
             item("section-time-card") {
                 NativeComponentCard(uiStyle, cardColor, controlInk, backdrop = backdrop, miuixRadius = cardRadius) {
-                    Column(Modifier.fillMaxWidth().alpha(formAlpha).padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Column(Modifier.fillMaxWidth().graphicsLayer { alpha=formAlpha }.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                         Row(
                             Modifier
                                 .fillMaxWidth()
@@ -384,7 +387,7 @@ internal fun NativeScheduleView(
             }
             item("section-cond-card") {
                 NativeComponentCard(uiStyle, cardColor, controlInk, backdrop = backdrop, miuixRadius = cardRadius) {
-                    Column(Modifier.fillMaxWidth().alpha(formAlpha)) {
+                    Column(Modifier.fillMaxWidth().graphicsLayer { alpha=formAlpha }) {
                         Box(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp)) {
                             NativeSwitchPreference(
                                 title = t("僅充電時執行"),

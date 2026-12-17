@@ -31,6 +31,7 @@ public final class AppStateLocalization {
         BUILTIN.put("permission_group_contacts", "通訊錄");
         BUILTIN.put("permission_group_camera", "相機");
         BUILTIN.put("permission_group_location", "位置");
+        BUILTIN.put("permission_group_calendar", "日曆");
         BUILTIN.put("permission_group_calender", "日曆");
         BUILTIN.put("permission_group_microphone", "麥克風");
         BUILTIN.put("permission_group_storage", "儲存空間");

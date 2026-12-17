@@ -1,71 +1,86 @@
-"""Host lease contract; run with python -m unittest discover -s tests -p bootstrap_lease_test.py.
-Uses mksh when installed (sh otherwise). This is not an Android 10 device test.
-The helper performs only the numeric-FD kernel flock used by Android 10 toybox.
-No read-mode requirement is imposed. Device mksh/toybox integration is still required.
-"""
-import os
-from pathlib import Path
-import re
-import shutil
-import subprocess
-import sys
-import tempfile
+"""Cross-check the installed APK entry points against the native admission tests."""
 import unittest
+from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
+JAVA = ROOT / 'webview/app/src/main/java'
 
-@unittest.skipUnless(os.name == 'posix', 'requires POSIX descriptor inheritance/flock')
 class BootstrapLeaseTest(unittest.TestCase):
-    def test_all_three_sources_hold_lease_through_exec(self):
-        blocks = []
-        handoffs = []
-        for path in [ROOT / 'start.sh', ROOT / 'tools/tools.sh']:
-            text = path.read_text(encoding='utf-8')
-            blocks.extend(re.findall(r'exec 8[^\n]+\n\s*/system/bin/flock[^\n]+\n\s*export SPEEDBACKUP_CACHE_LEASE_FD=9', text))
-            handoffs.extend(re.findall(r'exec "\$_sb_console_boot/speednative"[^\n]+"\$@" (9[^\n]+)', text))
-        self.assertEqual(len(blocks), 3)
-        self.assertEqual(handoffs, ['9>&8 8>&-'] * 3)
-        with tempfile.TemporaryDirectory() as tmp:
-            tmp = Path(tmp)
-            lock = tmp / 'cache.lock'
-            lock.write_bytes(b'unchanged')
-            lock.chmod(0o600)
-            shim = tmp / 'flock'
-            shim.write_text('#!' + sys.executable + '\n' +
-                            'import os, fcntl, sys\n'
-                            'assert sys.argv[1:] == ["-s", "9"]\n'
-                            'assert fcntl.fcntl(9, fcntl.F_GETFL) & os.O_ACCMODE == os.O_WRONLY\n'
-                            'fcntl.flock(9, fcntl.LOCK_SH)\n')
-            shim.chmod(0o700)
-            handoff = tmp / 'handoff.py'
-            handoff.write_text('''import os, sys, fcntl, subprocess
-assert os.environ['SPEEDBACKUP_CACHE_LEASE_FD'] == '9'
-assert os.fstat(9).st_ino == os.stat(sys.argv[1]).st_ino
-assert fcntl.fcntl(9, fcntl.F_GETFL) & os.O_ACCMODE == os.O_WRONLY
-try:
-    os.fstat(8)
-except OSError:
-    pass
-else:
-    raise AssertionError('extra lease descriptor leaked')
-assert sys.stdin.read() == 'original stdin'
-# Separate open description must not obtain exclusive GC lease.
-probe = "import fcntl,sys; f=open(sys.argv[1], 'r+'); fcntl.flock(f, fcntl.LOCK_EX|fcntl.LOCK_NB)"
-r = subprocess.run([sys.executable, '-c', probe, sys.argv[1]], stderr=subprocess.DEVNULL)
-assert r.returncode != 0
-os.close(9)
-subprocess.run([sys.executable, '-c', probe, sys.argv[1]], check=True)
-''')
-            for shell in dict.fromkeys(filter(None, [shutil.which('mksh'), shutil.which('sh')])):
-                for block in blocks:
-                    self.assertIn('exec 8>>', block)
-                    script = block.replace('/system/bin/flock', '"$shim"')
-                    script += '\nexec "$python" "$handoff" "$_sb_cache_lock" ' + handoffs[0] + '\n'
-                    env = dict(os.environ, _sb_cache_lock=str(lock), shim=str(shim),
-                               python=sys.executable, handoff=str(handoff))
-                    subprocess.run([shell, '-c', script], env=env, input='original stdin', text=True, check=True, timeout=10)
-                    self.assertEqual(lock.read_bytes(), b'unchanged')
-                    # Lock errors remain fatal: never reach native handoff.
-                    bad = script.replace('"$shim" -s 9', 'false')
-                    result = subprocess.run([shell, '-c', bad], env=env, timeout=10)
-                    self.assertEqual(result.returncode, 1)
+    def test_active_launch_paths(self):
+        launcher = (JAVA/'LauncherActivity.kt').read_text(encoding='utf8')
+        bootstrap = (JAVA/'BackendBootstrap.java').read_text(encoding='utf8')
+        api = (JAVA/'RuntimeDeployment.kt').read_text(encoding='utf8')
+        self.assertLess(launcher.index('speedscan launch-current'),launcher.index('bootstrap(apk,hostUser)'))
+        self.assertIn('Os.execv(exe,new String[]{exe,"speedscan","deploy"',bootstrap)
+        self.assertIn('bootstrap(apk,user)',api)
+        for path in [ROOT/'start.sh',ROOT/'tools/tools.sh',ROOT/'tools/cmd']:
+            self.assertFalse(path.exists())
+
+    def test_upgrade_pins_backend_before_any_launch(self):
+        launcher = (JAVA/'LauncherActivity.kt').read_text(encoding='utf8')
+        api = (JAVA/'RuntimeDeployment.kt').read_text(encoding='utf8')
+        gradle = (ROOT/'webview/app/build.gradle.kts').read_text(encoding='utf8')
+        self.assertIn('MessageDigest.getInstance("SHA-256").digest(nativeBytes)', gradle)
+        steps = ['nativeHandle(filesDir)', 'Os.fstat(handle.fileDescriptor)', 'toybox sha256sum $path',
+                 'matchesBundledNative(probe.code, digest, path, BuildConfig.NATIVE_SHA256)',
+                 'return@use null', 'speedscan launch-current', 'needsBootstrap(warm?.code, stdout, lines)',
+                 'bootstrap(apk,hostUser)']
+        offsets = [launcher.index(step) for step in steps]
+        self.assertEqual(offsets, sorted(offsets))
+        self.assertIn('code == 75 && output.isEmpty()', api)
+        self.assertNotIn('warm.code == 2', launcher)
+        self.assertIn('diagnostics.none { it.startsWith("LAUNCH_CURRENT ") }', api)
+
+    def test_desktop_handoff_preserves_root_and_session_boundary(self):
+        from xml.etree import ElementTree
+        manifest = ElementTree.parse(ROOT/'webview/AndroidManifest.xml')
+        android = '{http://schemas.android.com/apk/res/android}'
+        providers = [n for n in manifest.findall('application/provider')
+                     if n.get(android+'name') == '.DesktopHandoffProvider']
+        self.assertEqual([n.get(android+'exported') for n in providers], ['false'])
+        launcher = (JAVA/'LauncherActivity.kt').read_text(encoding='utf8')
+        dex = (ROOT/'dex/app/src/main/java/com/xayah/dex/AppListReturn.java').read_text(encoding='utf8')
+        console = (ROOT/'rust/src/ui/web_console.rs').read_text(encoding='utf8')
+        self.assertIn('Binder.getCallingUid() != 0', launcher)
+        self.assertNotIn('gate.get(', launcher)
+        self.assertIn('gate.thenAccept', launcher)
+        self.assertEqual(launcher.count('SPEEDBACKUP_DESKTOP_HANDOFF=1'), 2)
+        self.assertIn('console.substringBefore("/#") != host', launcher)
+        self.assertLess(launcher.index('!launcher.unlocked()'), launcher.index('launcher.startActivity(view)'))
+        self.assertIn('DESKTOP_READY {endpoint}', console)
+        self.assertIn('DESKTOP_READY ', launcher)
+        self.assertIn('DESKTOP_TARGET', dex)
+        self.assertIn('DESKTOP_TARGET', console)
+        self.assertLess(dex.index('if(!verify(info))', dex.index('String url=args[0]')),
+                        dex.index('if(desktopRequest && desktopOrigin)'))
+        self.assertIn('call(atm,"startActivityAsUser"', dex)
+
+    def test_navigation_keys_share_the_visible_parent(self):
+        menu = (JAVA/'NativeMenuPage.kt').read_text(encoding='utf8')
+        editor = (JAVA/'NativeEditorPage.kt').read_text(encoding='utf8')
+        history = (JAVA/'NativeBackHistory.kt').read_text(encoding='utf8')
+        self.assertIn('if(panel==1 || menu.getJSONArray("info").length()==0)group else ""', menu)
+        self.assertIn('val documentRoot=routeGroup().isEmpty()', menu)
+        self.assertIn('panel==2->1', menu)
+        for line in menu.splitlines():
+            if 'menuRoute(' in line:
+                self.assertNotIn('$group', line)
+        render = editor[editor.index('override fun render(model:JSONObject)'):]
+        self.assertLess(render.index('selection.page.coerceIn('), render.index('val baseRoute='))
+        self.assertIn('put("sectionRoute",baseRoute)', render)
+        self.assertIn('live!==lastParent', history)
+
+    def test_deployment_excludes_other_launchers_until_exit(self):
+        # The Android unit test exercises flock on the real deployment helper.
+        body=(ROOT/'rust/src/runtime/deployment.rs').read_text(encoding='utf8')
+        self.assertIn('fn lease_excludes_another_launcher_until_release()',body)
+        launch = body.index('.args(["speedscan", "console-start"])')
+        self.assertLess(body.index('let _lease = lock('), launch)
+        self.assertLess(body.index('publish(&root, dir, release)?'), launch)
+        self.assertIn('.status()?', body[launch:body.index('fn still_owner')])
+        self.assertIn('disk.ino() == running.ino()', body)
+        self.assertNotIn('drop(_lease)',body)
+        self.assertIn('speedscan update-lease',(JAVA/'ApkInstallActivity.kt').read_text(encoding='utf8'))
+
+if __name__ == '__main__':
+    unittest.main()

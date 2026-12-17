@@ -39,6 +39,7 @@
     "remote_type": "",
     "backup_location": "local",
     "remote_address_mode": "manual",
+    "remote_tracking_preference": "auto",
     "remote_smb_identity": "",
     "remote_webdav_identity": "",
     "smb_url": "",

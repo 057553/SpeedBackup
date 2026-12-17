@@ -390,7 +390,7 @@ final class TimelineDatabase {
                 db.beginTransaction();try {
                     String trigger=null;
                     if(name.equals("odlh.db")) {
-                        trigger=scalar(db,"SELECT sql FROM sqlite_master WHERE type='trigger' AND name='semantic_segment_table_update_timestamp_millis_trigger'");
+                        trigger=scalar(db,"SELECT (SELECT sql FROM sqlite_master WHERE type='trigger' AND name='semantic_segment_table_update_timestamp_millis_trigger')");
                         require(trigger!=null&&trigger.startsWith("CREATE TRIGGER"),"timeline_update_trigger_unsupported");
                         db.execSQL("DROP TRIGGER semantic_segment_table_update_timestamp_millis_trigger");
                     }

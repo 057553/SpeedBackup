@@ -27,7 +27,9 @@ internal class HttpDigest private constructor(private val fields: Map<String, St
     }
 
     fun authorization(method: String, uri: String, user: String, password: String): String {
-        fun hash(text: String) = MessageDigest.getInstance(hashAlgorithm).digest(text.toByteArray(charset)).joinToString("") { "%02x".format(it.toInt() and 255) }
+        val encoding = if (fields["charset"] == null && (user + password + fields.getValue("realm")).any { it.code > 255 })
+            StandardCharsets.UTF_8 else charset
+        fun hash(text: String) = MessageDigest.getInstance(hashAlgorithm).digest(text.toByteArray(encoding)).joinToString("") { "%02x".format(it.toInt() and 255) }
         fun quoted(text: String): String {
             if (text.any { it == '\r' || it == '\n' || it.code < 32 }) throw IOException("HTTP_DIGEST_INVALID_FIELD")
             return "\"" + text.replace("\\", "\\\\").replace("\"", "\\\"") + "\""

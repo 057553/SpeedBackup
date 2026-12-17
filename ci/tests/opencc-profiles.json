@@ -1,5 +1,5 @@
 {
-  "reference": "official OpenCC 1.4.2 against pinned f850085cf06f08a0a952336b60eccd9d182ab082 text dictionaries and configs (including tofu-risk dictionaries)",
+  "reference": "official OpenCC 1.4.2 against pinned f850085cf06f08a0a952336b60eccd9d182ab082 text dictionaries and configs (including tofu-risk dictionaries), with explicit identity entries for 真實模式 and 腦梗塞 from TWPhrases 4a864b33bb70ebd3254a05e332e8a8c64d3895b5",
   "vectors": [
     {
       "input": "",
@@ -9013,7 +9013,7 @@
     },
     {
       "input": "真實模式",
-      "s2twp": "真真實模式",
+      "s2twp": "真實模式",
       "tw2sp": "实模式"
     },
     {
@@ -9453,7 +9453,7 @@
     },
     {
       "input": "腦梗塞",
-      "s2twp": "腦梗塞塞",
+      "s2twp": "腦梗塞",
       "tw2sp": "脑梗死"
     },
     {

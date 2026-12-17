@@ -7,10 +7,10 @@
 use speedbackup_native_rs::{c_strerror, execvp};
 use std::env;
 use std::ffi::CString;
-use std::os::raw::{c_char, c_int, c_ulong};
-use std::os::unix::ffi::OsStrExt;
 use std::fs::File;
 use std::os::fd::{AsRawFd, FromRawFd};
+use std::os::raw::{c_char, c_int, c_ulong};
+use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::MetadataExt;
 
 const VERSION: &str = speedbackup_native_rs::versions::UIDEXEC;
@@ -46,12 +46,6 @@ fn debug_enabled() -> bool {
             !b.is_empty() && b != b"0"
         }
         None => false,
-    }
-}
-
-fn debug_log(msg: &str) {
-    if debug_enabled() {
-        eprintln!("{}", msg);
     }
 }
 
@@ -135,7 +129,7 @@ fn cstr(s: &str) -> CString {
     // uidexec's inputs are always trusted local paths/ids; a NUL byte here
     // can only mean a malformed caller, matching C's implicit assumption
     // that argv strings have no embedded NUL (argv strings never do in C).
-    CString::new(s).unwrap_or_else(|_| CString::new("").unwrap())
+    CString::new(s).unwrap_or_else(|_| CString::default())
 }
 
 fn setenv_checked(name: &str, value: &str, overwrite: i32, die_name: Option<&str>) {
@@ -166,24 +160,33 @@ fn make_tmpdir(android_data: &str, uid: u32, gid: u32) {
 fn prepare_tmpdir(android_data: &str, uid: u32, gid: u32) -> std::io::Result<String> {
     let tmpdir = format!("{}/tmp", android_data);
     if tmpdir.len() >= 4096 {
-        return Err(std::io::Error::new(std::io::ErrorKind::InvalidInput, "TMPDIR path too long"));
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "TMPDIR path too long",
+        ));
     }
     // Resolve Android's /data/data alias, then pin every component without
     // following links. All metadata changes operate on the opened inode.
     let canonical = std::fs::canonicalize(android_data)?;
     let mut parent = File::open("/")?;
     const DIR_FLAGS: c_int = speedbackup_native_rs::O_DIRECTORY_NATIVE
-        | speedbackup_native_rs::O_NOFOLLOW_NATIVE | 0x80000;
+        | speedbackup_native_rs::O_NOFOLLOW_NATIVE
+        | 0x80000;
     for part in canonical.components() {
         if let std::path::Component::Normal(name) = part {
             let name = CString::new(name.as_bytes())?;
             let fd = unsafe { openat(parent.as_raw_fd(), name.as_ptr(), DIR_FLAGS) };
-            if fd < 0 { return Err(std::io::Error::last_os_error()); }
+            if fd < 0 {
+                return Err(std::io::Error::last_os_error());
+            }
             parent = unsafe { File::from_raw_fd(fd) };
         }
     }
     if parent.metadata()?.uid() != uid {
-        return Err(std::io::Error::new(std::io::ErrorKind::PermissionDenied, "ANDROID_DATA owner does not match target uid"));
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::PermissionDenied,
+            "ANDROID_DATA owner does not match target uid",
+        ));
     }
     let c_tmpdir = cstr("tmp");
     let rc = unsafe { mkdirat(parent.as_raw_fd(), c_tmpdir.as_ptr(), 0o700) };
@@ -194,18 +197,26 @@ fn prepare_tmpdir(android_data: &str, uid: u32, gid: u32) -> std::io::Result<Str
         }
     }
     let fd = unsafe { openat(parent.as_raw_fd(), c_tmpdir.as_ptr(), DIR_FLAGS) };
-    if fd < 0 { return Err(std::io::Error::last_os_error()); }
+    if fd < 0 {
+        return Err(std::io::Error::last_os_error());
+    }
     let tmp = unsafe { File::from_raw_fd(fd) };
-    if unsafe { fchown(tmp.as_raw_fd(), uid, gid) } != 0 { return Err(std::io::Error::last_os_error()); }
-    if unsafe { fchmod(tmp.as_raw_fd(), 0o700) } != 0 { return Err(std::io::Error::last_os_error()); }
+    if unsafe { fchown(tmp.as_raw_fd(), uid, gid) } != 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    if unsafe { fchmod(tmp.as_raw_fd(), 0o700) } != 0 {
+        return Err(std::io::Error::last_os_error());
+    }
     Ok(tmpdir)
 }
 
 fn harden_process() {
     unsafe {
         umask(0o077);
-        if prctl(PR_SET_DUMPABLE, 0, 0, 0, 0) != 0 {
-            debug_log("warn: PR_SET_DUMPABLE failed");
+        if prctl(38 /* PR_SET_NO_NEW_PRIVS */, 1, 0, 0, 0) != 0
+            || prctl(PR_SET_DUMPABLE, 0, 0, 0, 0) != 0
+        {
+            die("prctl");
         }
     }
 }
@@ -244,7 +255,10 @@ fn drop_identity(uid: u32, gid: u32) {
 }
 
 fn exec_command(cmd: &[std::ffi::OsString]) -> ! {
-    let cstrings: Vec<CString> = cmd.iter().map(|a| CString::new(a.as_os_str().as_bytes()).expect("argv cannot contain NUL")).collect();
+    let cstrings: Vec<CString> = cmd
+        .iter()
+        .map(|a| CString::new(a.as_os_str().as_bytes()).unwrap_or_else(|_| std::process::exit(126)))
+        .collect();
     let mut argv: Vec<*const c_char> = cstrings.iter().map(|c| c.as_ptr()).collect();
     argv.push(std::ptr::null());
     unsafe {
@@ -255,7 +269,10 @@ fn exec_command(cmd: &[std::ffi::OsString]) -> ! {
 
 pub(crate) fn run() {
     let raw_args: Vec<_> = crate::multicall::args_os().collect();
-    let args: Vec<String> = raw_args.iter().map(|s| s.to_string_lossy().into_owned()).collect();
+    let args: Vec<String> = raw_args
+        .iter()
+        .map(|s| s.to_string_lossy().into_owned())
+        .collect();
     let prog = args.first().map(|s| s.as_str()).unwrap_or("uidexec");
 
     if args.len() == 2 && (args[1] == "--version" || args[1] == "version") {
@@ -306,7 +323,40 @@ pub(crate) fn run() {
         std::process::exit(2);
     }
     harden_process();
-
+    // The standalone applet owns the process. Do not pass caller handles,
+    // credentials or loader overrides to a different Android identity.
+    for (key, _) in std::env::vars_os() {
+        if !matches!(
+            key.to_str(),
+            Some(
+                "ANDROID_ROOT"
+                    | "ANDROID_RUNTIME_ROOT"
+                    | "ANDROID_ART_ROOT"
+                    | "ANDROID_I18N_ROOT"
+                    | "ANDROID_TZDATA_ROOT"
+                    | "BOOTCLASSPATH"
+                    | "DEX2OATBOOTCLASSPATH"
+                    | "SYSTEMSERVERCLASSPATH"
+                    | "LANG"
+            )
+        ) {
+            std::env::remove_var(key);
+        }
+    }
+    let handles = std::fs::read_dir("/proc/self/fd").unwrap_or_else(|_| die("list descriptors"));
+    for handle in handles {
+        let entry = handle.unwrap_or_else(|_| die("read descriptor"));
+        if let Ok(fd) = entry.file_name().to_string_lossy().parse::<i32>() {
+            if fd >= 3 {
+                extern "C" {
+                    fn fcntl(fd: i32, op: i32, ...) -> i32;
+                }
+                if unsafe { fcntl(fd, 2, 1i32) } < 0 {
+                    die("mark descriptor close-on-exec");
+                }
+            }
+        }
+    }
     setenv_checked(
         "ANDROID_DATA",
         &android_data,
@@ -339,27 +389,91 @@ pub(crate) fn run() {
     exec_command(&raw_args[cmd_index..]);
 }
 
-pub(crate) fn prepare_pm_command(command: &mut std::process::Command, uid: u32, data: &str, classpath: &str) -> std::io::Result<()> {
+pub(crate) fn prepare_pm_command(
+    command: &mut std::process::Command,
+    uid: u32,
+    data: &str,
+    classpath: &str,
+) -> std::io::Result<()> {
     use std::os::unix::process::CommandExt;
     let tmpdir = prepare_tmpdir(data, uid, uid)?;
-    command.env("TMPDIR", tmpdir).env("ANDROID_DATA", data).env("CLASSPATH", classpath);
+    command.env_clear();
+    for key in [
+        "ANDROID_ROOT",
+        "ANDROID_RUNTIME_ROOT",
+        "ANDROID_ART_ROOT",
+        "ANDROID_I18N_ROOT",
+        "ANDROID_TZDATA_ROOT",
+        "BOOTCLASSPATH",
+        "DEX2OATBOOTCLASSPATH",
+        "SYSTEMSERVERCLASSPATH",
+        "LANG",
+    ] {
+        if let Some(value) = std::env::var_os(key) {
+            command.env(key, value);
+        }
+    }
+    command
+        .env(
+            "PATH",
+            "/system/bin:/system/xbin:/vendor/bin:/product/bin:/apex/com.android.runtime/bin",
+        )
+        .env("TMPDIR", tmpdir)
+        .env("ANDROID_DATA", data)
+        .env("CLASSPATH", classpath);
+    // Collect before fork. Only async-signal-safe fcntl calls in the child.
+    let mut handles = Vec::new();
+    for entry in std::fs::read_dir("/proc/self/fd")? {
+        if let Ok(fd) = entry?.file_name().to_string_lossy().parse::<i32>() {
+            if fd >= 3 {
+                handles.push(fd);
+            }
+        }
+    }
     unsafe {
         command.pre_exec(move || {
+            extern "C" {
+                fn fcntl(fd: i32, op: i32, ...) -> i32;
+            }
+            for &fd in &handles {
+                if fcntl(fd, 2, 1i32) < 0 {
+                    let e = std::io::Error::last_os_error();
+                    if e.raw_os_error() != Some(9) {
+                        return Err(e);
+                    }
+                }
+            }
             umask(0o077);
             let groups = [uid];
-            if setgroups(1, groups.as_ptr()) != 0 || setresgid(uid, uid, uid) != 0 || setresuid(uid, uid, uid) != 0 {
+            if setgroups(1, groups.as_ptr()) != 0
+                || setresgid(uid, uid, uid) != 0
+                || setresuid(uid, uid, uid) != 0
+            {
                 return Err(std::io::Error::last_os_error());
             }
             let (mut real_uid, mut effective_uid, mut saved_uid) = (u32::MAX, u32::MAX, u32::MAX);
             let (mut real_gid, mut effective_gid, mut saved_gid) = (u32::MAX, u32::MAX, u32::MAX);
             if getresuid(&mut real_uid, &mut effective_uid, &mut saved_uid) != 0
-                || getresgid(&mut real_gid, &mut effective_gid, &mut saved_gid) != 0 {
+                || getresgid(&mut real_gid, &mut effective_gid, &mut saved_gid) != 0
+            {
                 return Err(std::io::Error::last_os_error());
             }
-            if [real_uid, effective_uid, saved_uid, real_gid, effective_gid, saved_gid].iter().any(|value| *value != uid) {
+            if [
+                real_uid,
+                effective_uid,
+                saved_uid,
+                real_gid,
+                effective_gid,
+                saved_gid,
+            ]
+            .iter()
+            .any(|value| *value != uid)
+            {
                 return Err(std::io::Error::from_raw_os_error(1));
             }
-            if prctl(PR_SET_DUMPABLE, 0, 0, 0, 0) != 0 {
+            if prctl(38 /* PR_SET_NO_NEW_PRIVS */, 1, 0, 0, 0) != 0
+                || prctl(PR_SET_DUMPABLE, 0, 0, 0, 0) != 0
+            {
                 return Err(std::io::Error::last_os_error());
             }
             Ok(())
@@ -386,7 +500,16 @@ mod pm_identity_tests {
         prepare_pm_command(&mut command, 19999, &path, "/unused/classes.dex").unwrap();
         let output = command.output().unwrap();
         assert!(output.status.success());
-        assert_eq!(String::from_utf8(output.stdout).unwrap(), "19999\n19999\n19999\n");
+        assert_eq!(
+            String::from_utf8(output.stdout).unwrap(),
+            "19999\n19999\n19999\n"
+        );
+        let mut pm = Command::new("/system/bin/pm");
+        pm.args(["path", "android"]);
+        prepare_pm_command(&mut pm, 19999, &path, "/unused/classes.dex").unwrap();
+        let query = pm.output().unwrap();
+        assert!(query.status.success(), "{query:?}");
+        assert!(query.stdout.starts_with(b"package:"), "{query:?}");
         assert_eq!(std::env::var_os("TMPDIR"), previous);
         assert_eq!(unsafe { getuid() }, 0);
         let metadata = std::fs::metadata(format!("{path}/tmp")).unwrap();
@@ -398,7 +521,10 @@ mod pm_identity_tests {
 
     #[test]
     fn unsafe_tmp_paths_and_owner_mismatch_are_rejected() {
-        let path = format!("/data/local/tmp/sb_identity_negative_{}", std::process::id());
+        let path = format!(
+            "/data/local/tmp/sb_identity_negative_{}",
+            std::process::id()
+        );
         std::fs::create_dir(&path).unwrap();
         assert!(prepare_tmpdir(&path, 19999, 19999).is_err());
         let target = format!("{path}/target");

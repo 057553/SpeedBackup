@@ -178,7 +178,7 @@ internal data class SplashIconBounds(val x: Int, val y: Int, val width: Int, val
                 )
 
                 val centerX = iconX + iconW / 2f
-                val centerY = iconY + iconH / 2f - liftPx
+                val restingY = iconY + iconH / 2f
                 val ringDiameterPx = minOf(iconW, iconH) * 1.14f
                 val ringRadiusPx = ringDiameterPx / 2f
                 val haloStrokePx = with(density) { 9.dp.toPx() }
@@ -188,7 +188,7 @@ internal data class SplashIconBounds(val x: Int, val y: Int, val width: Int, val
                 // 1. Soft ambient radial glow centered on the SplashScreen icon center.
                 Canvas(Modifier.fillMaxSize()) {
                     val glowRadius = size.minDimension * 0.54f
-                    val center = Offset(centerX, centerY)
+                    val center = Offset(centerX, restingY - liftPx)
                     drawCircle(
                         brush = Brush.radialGradient(
                             colors = listOf(statusAccent.copy(alpha = if (dark) 0.22f else 0.14f), Color.Transparent),
@@ -206,7 +206,7 @@ internal data class SplashIconBounds(val x: Int, val y: Int, val width: Int, val
                         .offset {
                             IntOffset(
                                 (centerX - ringStagePx / 2f).roundToInt(),
-                                (centerY - ringStagePx / 2f).roundToInt()
+                                (restingY - liftPx - ringStagePx / 2f).roundToInt()
                             )
                         }
                         .size(ringStageDp)
@@ -267,11 +267,11 @@ internal data class SplashIconBounds(val x: Int, val y: Int, val width: Int, val
                 }
 
                 // 3. Single title + single status pill strictly BELOW the locked orbital ring.
-                val textTopPx = (centerY + ringRadiusPx + with(density) { 22.dp.toPx() }).roundToInt()
+                val textOffset = ringRadiusPx + with(density) { 22.dp.toPx() }
                 Box(
                     Modifier
                         .fillMaxWidth()
-                        .offset { IntOffset(0, textTopPx) }
+                        .offset { IntOffset(0, (restingY - liftPx + textOffset).roundToInt()) }
                         .padding(horizontal = 24.dp),
                     contentAlignment = Alignment.TopCenter
                 ) {

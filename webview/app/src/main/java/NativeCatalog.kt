@@ -9,6 +9,8 @@ internal class NativeCatalog(context:Context) {
         @Volatile private var cached:NativeCatalog?=null
         fun get(context:Context):NativeCatalog=cached?:synchronized(this){cached?:NativeCatalog(context.applicationContext).also{cached=it}}
     }
+    private val literalKinds=setOf("app","log","license","contributor")
+    private val translatedKeys=setOf("label","title","subtitle","hint","cancel","caption","description","status","placeholder","zeroLabel","unset","outcomeTitle","outcomeDetail","jobTitle","stepText","etaText","grade","error","cleanupWarning","blockedHint","monitorStatus")
     private val language=com.xayah.dex.CCHelper()
     // Compatibility for backend-supplied labels. Local controls use stable IDs.
     private fun metadataAliases(labels:Map<String,String>):Map<String,String> = buildMap {
@@ -39,14 +41,14 @@ internal class NativeCatalog(context:Context) {
         fun visit(value:Any?){when(value){
             is org.json.JSONArray->for(i in 0 until value.length())visit(value.opt(i))
             is JSONObject->{
-                val literal=value.optString("kind") in setOf("app","log","license","contributor")&&!value.optBoolean("translateLabel")
-                for(key in value.keys().asSequence().toList()){
+                val literal=value.optString("kind") in literalKinds&&!value.optBoolean("translateLabel")
+                for(key in value.keys()){
                     if(key=="picker")continue // File names and paths are exact user data.
                     val child=value.opt(key)
                     if(child is String && key=="badge" && value.optString("kind")=="app")value.put(key,convert(child))
                     else if(child is String && key=="value" && value.optBoolean("translateValue")) value.put(key,convert(child))
                     else if(child is String&&key=="detail"&&value.optBoolean("translateDetail"))value.put(key,if(child.startsWith("目前自訂值："))convert("目前自訂值：")+child.substringAfter("目前自訂值：") else convert(child))
-                    else if(child is String&&key in setOf("label","title","subtitle","hint","cancel","caption","description","status","placeholder","zeroLabel","unset","outcomeTitle","outcomeDetail","jobTitle","stepText","etaText","grade","error","cleanupWarning","blockedHint","monitorStatus")&&!((literal||value.optBoolean("literalLabel"))&&key=="label")&&!(key=="description"&&value.optBoolean("literalDescription")))value.put(key,if(child.startsWith("目前自訂值："))convert("目前自訂值：")+child.substringAfter("目前自訂值：") else convert(child))
+                    else if(child is String&&key in translatedKeys&&!((literal||value.optBoolean("literalLabel"))&&key=="label")&&!(key=="description"&&value.optBoolean("literalDescription")))value.put(key,if(child.startsWith("目前自訂值："))convert("目前自訂值：")+child.substringAfter("目前自訂值：") else convert(child))
                     else visit(child)
                 }
                 if(value.has("literalDetailSuffix")){value.put("detail",value.optString("detail")+value.optString("literalDetailSuffix"));value.remove("literalDetailSuffix")}

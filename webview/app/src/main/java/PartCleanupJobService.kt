@@ -127,7 +127,7 @@ class PartCleanupJobService : JobService() {
     }
 
     private val pins by lazy {
-        listOf("tools.sh", "classes.dex", "speednative", "smbclient").associateWith { name ->
+        listOf("classes.dex", "speednative", "smbclient").associateWith { name ->
             val asset = if (name == "classes.dex") "classes.dex.payload" else name
             val digest = MessageDigest.getInstance("SHA-256")
             assets.open("backend/tools/$asset").use { input ->
@@ -143,40 +143,13 @@ class PartCleanupJobService : JobService() {
     }
     private fun quote(s: String) = "'" + s.replace("'", "'\\''") + "'"
 
-    private fun command(run: Attempt, iface: String, ticket: String): String {
+    private fun command(run: Attempt, iface: String, ticket: String, handle: ParcelFileDescriptor): String {
         val user = Process.myUid() / 100000
-        val base = "/data/user/$user/$packageName/files/.speedbackup"
-        val checks = pins.entries.joinToString("\n") { (name, sha) ->
-            val target = if (name == "tools.sh") "/proc/\$\$/fd/8" else "$base/tools/$name"
-            "safe '$base/tools/$name' && pin \"$target\" '$sha' || exit 75"
-        }
-        val body = """
-            set -eu
-            PATH=/system/bin:/system/xbin; export PATH
-            safe() {
-                [ ! -L "${'$'}1" ] && [ "${'$'}(stat -c %u "${'$'}1")" = 0 ] || return 1
-                # Android mksh defaults to decimal arithmetic, including leading-zero modes.
-                # The last two octal digits are the group and other permissions.
-                case "${'$'}(stat -c %a "${'$'}1")" in
-                    *[0145][0145]) return 0 ;;
-                    *) return 1 ;;
-                esac
-            }
-            pin() { h=${'$'}(sha256sum "${'$'}1") && [ "${'$'}{h%% *}" = "${'$'}2" ]; }
-            safe '$base' && safe '$base/tools' || exit 75
-            cd '$base'
-            [ ! -L deploy.lock ] || exit 75
-            umask 077; exec 9>>deploy.lock
-            flock -xn 0 <&9 && [ deploy.lock -ef /proc/${'$'}${'$'}/fd/9 ] || exit 75
-            exec 8<'$base/tools/tools.sh'
-            $checks
-            [ "${'$'}(cat '${run.path}')" = '${run.nonce}' ] || exit 75
-            export SPEEDBACKUP_HOST_USER=$user SPEEDBACKUP_CLEANUP_LEASE='${run.path}' SPEEDBACKUP_CLEANUP_LEASE_ID='${run.identity}'
-            set +eu
-            . "/proc/${'$'}${'$'}/fd/8"
-        """.trimIndent()
-        return "exec /system/bin/timeout -k 2 90 /system/bin/sh -c " + quote(body) +
-            " '$base/tools/tools.sh' --cleanup-owned-parts '$iface' '$ticket'"
+        val checks = listOf("speednative","classes.dex","smbclient").joinToString(" ") { pins.getValue(it) }
+        return "exec /system/bin/env SPEEDBACKUP_HOST_USER=$user " +
+            "SPEEDBACKUP_CLEANUP_LEASE=${run.path} SPEEDBACKUP_CLEANUP_LEASE_ID=${run.identity} " +
+            "/system/bin/timeout -k 2 90 ${handle.nativePath()} speedscan smb-runtime cleanup " +
+            "${quote(iface)} ${quote(ticket)} ${quote(run.nonce)} $checks"
     }
 
     private fun newAttempt(): Attempt {
@@ -209,11 +182,12 @@ class PartCleanupJobService : JobService() {
                 for (ticket in PartCleanupQueue.tickets(this)) {
                     if (run.canceled) break
                     val iface = lanInterface(params) ?: break
-                    val command = command(run, iface, ticket)
-                    val proc = ProcessBuilder("su", "-c", command)
-                        .redirectOutput(File("/dev/null")).redirectError(File("/dev/null")).start()
-                    if (!run.attach(proc)) break
-                    val rc = try { proc.waitFor() } finally { run.detach() }
+                    val rc = nativeHandle(filesDir).use { handle ->
+                        val proc = ProcessBuilder("su", "-c", command(run, iface, ticket,handle))
+                            .redirectOutput(File("/dev/null")).redirectError(File("/dev/null")).start()
+                        if (!run.attach(proc)) return@use 75
+                        try { proc.waitFor() } finally { run.detach() }
+                    }
                     if (rc == 0 && !run.canceled) PartCleanupQueue.acknowledge(this, ticket)
                 }
             } catch (e: Exception) {

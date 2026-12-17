@@ -1,7 +1,7 @@
 [versions]
 agp = "9.5.3"
 refine = "4.4.0"
-gson = "2.15.1-d9b5079e-SNAPSHOT"
+gson = "2.15.1-b222bd63-SNAPSHOT"
 junit = "4.13.2"
 kotlin = "2.5.0"
 

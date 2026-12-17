@@ -36,12 +36,20 @@ final class AudioPlaybackGuard {
         if(w==null) { w=new Watch(user); watches.put(user,w); w.start(); }
         return w;
     }
+    // Only the spelling of an immutable package name can be reused.
+    // Never cache the user, playback state or permission to freeze.
+    private static volatile String lastValidPackage;
+
     static State state(int user,String pkg) {
-        if(pkg==null || !PACKAGE.matcher(pkg).matches()) return State.UNKNOWN;
+        if (pkg == null) return State.UNKNOWN;
+        if (!pkg.equals(lastValidPackage)) {
+            if (!PACKAGE.matcher(pkg).matches()) return State.UNKNOWN;
+            lastValidPackage = pkg;
+        }
         try { Snapshot s=watch(user).snapshot; return !s.ready?State.UNKNOWN:s.playing.contains(pkg)?State.PLAYING:State.IDLE; }
         catch(Throwable e) { return State.UNKNOWN; }
     }
-    static boolean blocks(int user,String pkg) { return state(user,pkg)==State.PLAYING; }
+    static boolean blocks(int user,String pkg) { return state(user,pkg)!=State.IDLE; }
     static String status(int user,String pkg) { return "AUDIO_PLAYBACK "+state(user,pkg).name().toLowerCase(Locale.ROOT)+"\n"; }
     static String start(int user,String path) {
         try {
@@ -128,27 +136,57 @@ final class AudioPlaybackGuard {
         IBinder binder(String name) throws Exception {
             return (IBinder)Class.forName("android.os.ServiceManager").getMethod("getService",String.class).invoke(null,name);
         }
+        private Map<Integer, Set<String>> fallbackPackages;
+        private long fallbackAt;
+        private Set<String> fallbackFor(int uid) throws Exception {
+            long now=android.os.SystemClock.elapsedRealtime();
+            if(fallbackPackages==null || now-fallbackAt>=2000) {
+                List<android.content.pm.PackageInfo> installed=AppInventoryUtil.installedPackages(context.getPackageManager(),user,0);
+                if(installed==null) throw new IllegalStateException("uid inventory unavailable");
+                Map<Integer,Set<String>> owners=new HashMap<>();
+                for(android.content.pm.PackageInfo info:installed) {
+                    if(info==null || info.applicationInfo==null || info.packageName==null)
+                        throw new IllegalStateException("partial uid inventory");
+                    owners.computeIfAbsent(info.applicationInfo.uid, ignored->new HashSet<>()).add(info.packageName);
+                }
+                fallbackPackages=owners;
+                fallbackAt=now;
+            }
+            return fallbackPackages.get(uid);
+        }
         synchronized void updateAudio(List<AudioPlaybackConfiguration> configs) {
-            Set<String> next=new HashSet<>();
             try {
                 Method uidMethod=AudioPlaybackConfiguration.class.getDeclaredMethod("getClientUid");
                 Method stateMethod=AudioPlaybackConfiguration.class.getDeclaredMethod("getPlayerState");
                 uidMethod.setAccessible(true); stateMethod.setAccessible(true);
+                Set<Integer> started=new HashSet<>();
                 for(AudioPlaybackConfiguration config:configs) {
-                    // Inactive anonymized entries cannot be playing. Active
-                    // anonymous entries remain unknown, never falsely idle.
-                    if (((Integer)stateMethod.invoke(config)) != 2) continue;
-                    int uid=(Integer)uidMethod.invoke(config);
-                    if(uid<0) throw new IllegalStateException("anonymized playback");
-                    // PLAYER_STATE_STARTED=2: protect playback even when muted by volume/app-ops.
-                    if(uid/100000!=user) continue;
-                    String[] packages=context.getPackageManager().getPackagesForUid(uid);
-                    if(packages==null) throw new IllegalStateException("unknown active uid");
-                    Collections.addAll(next,packages);
+                    if (((Integer)stateMethod.invoke(config)) == 2) started.add((Integer)uidMethod.invoke(config));
                 }
-                audioPlaying=next; audioOk=true; audioError="-";
+                updateActiveUids(started);
             } catch(Throwable e) { audioOk=false; audioError=error(e); }
             publish();
+        }
+        private void updateActiveUids(Set<Integer> started) throws Exception {
+            Set<String> next=new HashSet<>();
+            boolean anonymous=false;
+            int unresolved=0;
+            for(int uid:started) {
+                if(uid<0) { anonymous=true; continue; }
+                if(uid/100000!=user || uid%100000<10000) continue;
+                String[] packages=context.getPackageManager().getPackagesForUid(uid);
+                if(packages!=null && packages.length!=0) Collections.addAll(next,packages);
+                else {
+                    Set<String> owners=fallbackFor(uid);
+                    if(owners==null) unresolved++;
+                    else next.addAll(owners);
+                }
+            }
+            // Anonymous playback has no owner to target. Preserve previously
+            // known players and continue merging MediaSession owners in publish().
+            if(anonymous || unresolved>0) next.addAll(audioPlaying);
+            audioPlaying=next; audioOk=true;
+            audioError=anonymous || unresolved>0 ? "anonymous="+anonymous+",unresolved="+unresolved : "-";
         }
         synchronized void updateSessions(List<MediaController> list) {
             for(Map.Entry<MediaController,MediaController.Callback> e:controllers.entrySet()) {

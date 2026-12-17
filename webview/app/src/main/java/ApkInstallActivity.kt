@@ -221,37 +221,9 @@ class ApkInstallActivity : androidx.activity.ComponentActivity() {
     private fun acquireLease(session: String, supervisor: Int) {
         // The supervisor and installer must lock the same existing inode. Keep
         // stdin open until the installer returns or Android replaces this app.
-        val script = """
-            cd ${filesDir.absolutePath}/.speedbackup/console/active || exit 1
-            [ -f lock ] && [ ! -L lock ] || exit 1
-            exec 9<lock || exit 1
-            i=0
-            # Android mksh marks its extra descriptors close-on-exec.
-            until flock -xn 0 <&9; do
-                [ "${'$'}i" -lt 120 ] || exit 1
-                sleep 1; i=$((i+1))
-            done
-            [ "$(cat apk-update-finish)" = '$session' ] || exit 1
-            [ ! -e control ] && [ ! -e ready ] || exit 1
-            while [ -d /proc/$supervisor ]; do
-                [ "${'$'}i" -lt 120 ] || exit 1
-                sleep 1; i=$((i+1))
-            done
-            gate=/data/misc/speedbackup-update.lock
-            [ -f "${'$'}gate" ] && [ ! -L "${'$'}gate" ] || exit 1
-            exec 7<"${'$'}gate" || exit 1
-            flock -xn 0 <&7 || { echo BUSY; exit 1; }
-            # Older extractions may have started before the shared lock existed.
-            for old in /data/user/*/io.github.yawasau.speedbackup.webview/files/.speedbackup/console/active/lock; do
-                [ -f "${'$'}old" ] && [ ! -L "${'$'}old" ] || continue
-                [ "${'$'}old" -ef lock ] && continue
-                exec 6<"${'$'}old" || exit 1
-                flock -xn 0 <&6 || { echo BUSY; exit 1; }
-                exec 6<&-
-            done
-            echo READY
-            read -r release
-        """.trimIndent()
+        val user = android.os.Process.myUid() / 100000
+        val script = "exec /system/bin/env SPEEDBACKUP_HOST_USER=$user " +
+            "'${filesDir.absolutePath}/.speedbackup/tools/speednative' speedscan update-lease $session $supervisor ${android.os.Process.myPid()}"
         val process = ProcessBuilder("su", "-c", script).redirectErrorStream(true).start()
         lease = process
         if (closed) { releaseLease(); throw IOException("更新已取消") }

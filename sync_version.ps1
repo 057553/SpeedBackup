@@ -3,9 +3,6 @@ param([switch]$Check)
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 $rootDir = $PSScriptRoot
-$runtimePrefix = if (Test-Path -LiteralPath (Join-Path $rootDir 'tools/tools.sh') -PathType Leaf) { 'tools/' } else { '' }
-$scriptRelative = $runtimePrefix + 'tools.sh'
-$selfCheckRelative = $runtimePrefix + 'dex_check.sh'
 $utf8 = New-Object System.Text.UTF8Encoding($false)
 . (Join-Path $rootDir 'read_versions.ps1')
 $versions = Read-SpeedBackupVersions $rootDir
@@ -25,20 +22,6 @@ function Replace-One([string]$body, [string]$pattern, [string]$value) {
     if ($regex.Matches($body).Count -ne 1) { throw "Version assignment missing or duplicated: $pattern" }
     return $regex.Replace($body, [Text.RegularExpressions.MatchEvaluator]{ param($m) $value })
 }
-$body = Read-Source $scriptRelative
-# backup_version is a numeric updater timestamp; keep its ordering independent.
-# Older FULL_SOURCE layouts still carry a separate build variable.
-if ([regex]::IsMatch($body, '(?m)^speedbackup_patch_build=')) {
-    $body = Replace-One $body '(?m)^speedbackup_patch_build="[^"]*"$' ('speedbackup_patch_build="' + $release + '"')
-}
-$body = Replace-One $body '(?m)^speedbackup_script_version="[^"]*"$' ('speedbackup_script_version="' + $versions['script'] + '"')
-$pending[$scriptRelative] = $body
-$body = Read-Source $selfCheckRelative
-$body = Replace-One $body '(?m)^DEX_CHECK_VERSION="[^"]*"$' ('DEX_CHECK_VERSION="' + $versions['script'] + '"')
-$body = Replace-One $body '(?m)^DEX_CHECK_BUILD="[^"]*"$' ('DEX_CHECK_BUILD="' + $release + '"')
-$body = Replace-One $body '(?m)^SELFTEST_SCRIPT_VERSION=.*$' 'SELFTEST_SCRIPT_VERSION="${SELFTEST_SCRIPT_VERSION:-$DEX_CHECK_VERSION}"'
-$body = Replace-One $body '(?m)^SPEEDBACKUP_PATCH_BUILD=.*$' 'SPEEDBACKUP_PATCH_BUILD="${SPEEDBACKUP_PATCH_BUILD:-$DEX_CHECK_BUILD}"'
-$pending[$selfCheckRelative] = $body
 $pending['dex/app/src/main/java/com/xayah/dex/DexBuildInfo.java'] = @"
 package com.xayah.dex;
 
@@ -64,7 +47,4 @@ foreach ($entry in $pending.GetEnumerator()) {
         [IO.File]::WriteAllText($path, $wanted, $utf8)
     }
 }
-$hashMode = if ($Check) { 'check' } else { 'sync' }
-& python -X utf8 (Join-Path $rootDir 'ci/runtime_hashes.py') $hashMode --artifact dex_check.sh (Join-Path $rootDir $selfCheckRelative)
-if ($LASTEXITCODE -ne 0) { throw 'Self-check runtime SHA synchronization failed' }
 Write-Host "Build: $release; script: $($versions['script']); Dex: $($versions['dex']) (APK code $apkCode; Cargo $cargoVersion)"

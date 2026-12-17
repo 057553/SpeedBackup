@@ -92,6 +92,7 @@ final class BatchResultFiles {
         if (!base.isAbsolute() || base.getParentFile() == null || !base.getParentFile().isDirectory()) {
             throw new IOException("result prefix must have an existing absolute parent");
         }
+        Files.deleteIfExists(new File(prefix + ".summary").toPath());
         Files.write(new File(prefix + ".issues").toPath(), issues.toString().getBytes(StandardCharsets.UTF_8));
         Files.write(new File(prefix + ".ssaid").toPath(), ssaid.toString().getBytes(StandardCharsets.UTF_8));
         Files.write(new File(prefix + ".power").toPath(), (powerProblems + "\n").getBytes(StandardCharsets.UTF_8));

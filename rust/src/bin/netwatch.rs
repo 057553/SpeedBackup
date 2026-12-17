@@ -1,5 +1,4 @@
-#[path = "../web_language_map.rs"]
-mod output_language;
+use crate::speedscan::terminal_text;
 // netwatch.rs - faithful Rust port of c/netwatch.c
 // Real rtnetlink (AF_NETLINK/NETLINK_ROUTE) event watcher: blocks in recv(),
 // no timers, no polling, no wake locks - matching the C reference's explicit
@@ -138,7 +137,10 @@ fn resolve_interface_name(index: u32) -> String {
 }
 
 fn u16_at(b: &[u8], off: usize) -> u16 {
-    u16::from_ne_bytes(b[off..off + 2].try_into().unwrap())
+    u16::from_ne_bytes({
+        let bytes = &b[off..off + 2];
+        std::array::from_fn(|index| bytes[index])
+    })
 }
 
 fn flush_stdout_line() {
@@ -146,10 +148,16 @@ fn flush_stdout_line() {
 }
 
 fn u32_at(b: &[u8], off: usize) -> u32 {
-    u32::from_ne_bytes(b[off..off + 4].try_into().unwrap())
+    u32::from_ne_bytes({
+        let bytes = &b[off..off + 4];
+        std::array::from_fn(|index| bytes[index])
+    })
 }
 fn i32_at(b: &[u8], off: usize) -> i32 {
-    i32::from_ne_bytes(b[off..off + 4].try_into().unwrap())
+    i32::from_ne_bytes({
+        let bytes = &b[off..off + 4];
+        std::array::from_fn(|index| bytes[index])
+    })
 }
 
 /// Walk an rtattr chain starting at `msg[attr_off..]`, bounded by `payload_len`
@@ -381,9 +389,13 @@ fn run_watcher() -> i32 {
     let mut buffer = vec![0u8; RECEIVE_BUFFER_SIZE];
     while !G_STOP.load(Ordering::SeqCst) {
         match speedbackup_native_rs::signal_wait::readable(socket_fd, &G_STOP) {
-            Ok(true) => {},
+            Ok(true) => {}
             Ok(false) => break,
-            Err(e) => { eprintln!("netwatch: wait: {}", e); unsafe { close(socket_fd) }; return 1; },
+            Err(e) => {
+                eprintln!("netwatch: wait: {}", e);
+                unsafe { close(socket_fd) };
+                return 1;
+            }
         }
         let received_length = unsafe {
             recv(
@@ -395,7 +407,9 @@ fn run_watcher() -> i32 {
         };
         if received_length < 0 {
             if errno_now() == 105 {
-                println!("NETLINK_OVERRUN"); flush_stdout_line(); continue;
+                println!("NETLINK_OVERRUN");
+                flush_stdout_line();
+                continue;
             }
             if matches!(errno_now(), EINTR | 11) {
                 continue;
@@ -409,7 +423,8 @@ fn run_watcher() -> i32 {
         }
         if received_length == 0 {
             eprintln!("netwatch: unexpected EOF");
-            unsafe { close(socket_fd) }; return 1;
+            unsafe { close(socket_fd) };
+            return 1;
         }
         if process_netlink_buffer(&buffer, received_length as usize).is_err() {
             unsafe { close(socket_fd) };
@@ -421,9 +436,19 @@ fn run_watcher() -> i32 {
 }
 
 fn print_help(program_name: &str) {
-    println!("{} {} [--help|--version]", output_language::text("用法:"), program_name);
-    println!("{}", output_language::text("監看 Linux/Android 介面與 IPv4 位址的 rtnetlink 事件。"));
-    println!("{}", output_language::text("閒置時阻塞在 recv()，不使用定時器、輪詢或 WakeLock。"));
+    println!(
+        "{} {} [--help|--version]",
+        terminal_text("用法:"),
+        program_name
+    );
+    println!(
+        "{}",
+        terminal_text("監看 Linux/Android 介面與 IPv4 位址的 rtnetlink 事件。")
+    );
+    println!(
+        "{}",
+        terminal_text("閒置時阻塞在 recv()，不使用定時器、輪詢或 WakeLock。")
+    );
 }
 
 pub(crate) fn run() {
@@ -439,13 +464,13 @@ pub(crate) fn run() {
     if args.len() == 2 {
         if args[1] == "--version" {
             println!("netwatch {VERSION} build={BUILD_VERSION}");
-            std::process::exit(0);
+            std::process::exit(crate::output_status(0));
         }
         if args[1] == "--help" || args[1] == "-h" {
             print_help(argv0);
-            std::process::exit(0);
+            std::process::exit(crate::output_status(0));
         }
-        eprintln!("{} {}", output_language::text("netwatch: 未知參數:"), args[1]);
+        eprintln!("{} {}", terminal_text("netwatch: 未知參數:"), args[1]);
         print_help(argv0);
         std::process::exit(2);
     }
@@ -457,5 +482,5 @@ pub(crate) fn run() {
         );
         std::process::exit(1);
     }
-    std::process::exit(run_watcher());
+    std::process::exit(crate::output_status(run_watcher()));
 }

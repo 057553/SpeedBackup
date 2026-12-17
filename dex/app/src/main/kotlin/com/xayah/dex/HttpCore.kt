@@ -47,13 +47,30 @@ object HttpCore {
 
     private val authCache = ConcurrentHashMap<String, String>()
     private val digestCache = ConcurrentHashMap<String, HttpDigest>()
-    private val authPrepared = ConcurrentHashMap<String, Boolean>()
+    private val basicChallenges = ConcurrentHashMap.newKeySet<String>()
+    private fun offersBasic(response: ResponseHead): Boolean =
+        response.headers["www-authenticate"].orEmpty().any {
+            Regex("(?i)(^|,)\\s*Basic(?:\\s|$)").containsMatchIn(it)
+        }
+    private val authPrepared = ConcurrentHashMap<String, Long>()
     private fun authKey(target: Target, user: String, pass: String): String {
-        val scope = "${target.connKey}|${target.urlObj.path.substringBeforeLast('/')}|$user|$pass"
-        return java.security.MessageDigest.getInstance("SHA-256").digest(scope.toByteArray(StandardCharsets.UTF_8)).joinToString("") { "%02x".format(it.toInt() and 255) }
+        // Basic does not advertise a realm before a challenge. A sibling
+        // path on the same HTTP server must negotiate before receiving secrets.
+        val parent = target.urlObj.path.substringBeforeLast('/')
+        val origin = target.connKey.toString()
+        val scope = "${origin.length}:$origin${parent.length}:$parent${user.length}:$user$pass"
+        val digest = java.security.MessageDigest.getInstance("SHA-256").digest(scope.toByteArray(StandardCharsets.UTF_8))
+        return Base64.getEncoder().encodeToString(digest)
     }
-    private fun prepareBodyAuth(target: Target, user: String, pass: String, key: String, force: Boolean) {
-        if (!force && authPrepared[key] == true) return
+    private fun prepareBodyAuth(target: Target, user: String, pass: String, key: String): Boolean {
+        val preparedAt = authPrepared[key]
+        if (preparedAt != null) {
+            val cached = digestCache[key]
+            if (cached == null || System.nanoTime() - preparedAt < 120_000_000_000L) return true
+            // Refresh before consuming a producer. Never replay a streamed mutation.
+            authPrepared.remove(key, preparedAt)
+            digestCache.remove(key, cached)
+        }
         // A separate HEAD socket negotiates before a non-replayable producer is consumed.
         openSocket(target).use { socket ->
             val headers = digestCache[key]?.let { mapOf("Authorization" to it.authorization("HEAD", target.requestTarget, user, pass)) } ?: emptyMap()
@@ -61,12 +78,18 @@ object HttpCore {
             socket.getOutputStream().flush()
             val response = readResponseHead(socket.getInputStream().buffered())
             if (response.code == 401) {
-                val digest = HttpDigest.from(response.headers)
+                val digest = try { HttpDigest.from(response.headers) } catch (_: IOException) { null }
                 if (digest != null) digestCache[key] = digest
-                else throw IOException("HTTP 401: authentication rejected before request body")
+                else if (offersBasic(response) && target.scheme == "http" && basicChallenges.add(key)) {
+                    digestCache.remove(key)
+                } else {
+                    authPrepared.remove(key)
+                    return false
+                }
             }
-            if (authPrepared.size > 512) { authPrepared.clear(); digestCache.clear() }
-            authPrepared[key] = true
+            if (authPrepared.size > 512) { authPrepared.clear(); digestCache.clear(); basicChallenges.clear() }
+            if (response.code in 200..299 || response.code == 401 || response.code == 404 || response.code == 405) authPrepared[key] = System.nanoTime()
+            return true
         }
     }
 
@@ -130,10 +153,10 @@ object HttpCore {
             if (keepAscii) {
                 sb.append(c)
             } else {
-                val bytes = c.toString().toByteArray(StandardCharsets.UTF_8)
+                val bytes = String(Character.toChars(s.codePointAt(i))).toByteArray(StandardCharsets.UTF_8)
                 for (bb in bytes) sb.append('%').append(((bb.toInt() and 0xff).toString(16).uppercase(Locale.US)).padStart(2, '0'))
             }
-            i++
+            i += Character.charCount(s.codePointAt(i))
         }
         return sb.toString()
     }
@@ -154,10 +177,10 @@ object HttpCore {
             if (keepAscii) {
                 sb.append(c)
             } else {
-                val bytes = c.toString().toByteArray(StandardCharsets.UTF_8)
+                val bytes = String(Character.toChars(s.codePointAt(i))).toByteArray(StandardCharsets.UTF_8)
                 for (bb in bytes) sb.append('%').append(((bb.toInt() and 0xff).toString(16).uppercase(Locale.US)).padStart(2, '0'))
             }
-            i++
+            i += Character.charCount(s.codePointAt(i))
         }
         return sb.toString()
     }
@@ -167,6 +190,20 @@ object HttpCore {
     class PooledConn(val key: ConnKey, val socket: Socket) {
         // One reader owns all prefetched bytes across the response head, body and connection reuse.
         val input: InputStream by lazy(LazyThreadSafetyMode.NONE) { socket.getInputStream().buffered() }
+        // On a pooled, fully drained connection, data or EOF means it is unsafe to reuse.
+        fun quiet(): Boolean = runCatching {
+            val timeout = socket.soTimeout
+            try {
+                socket.soTimeout = 1
+                input.read()
+                false
+            } catch (_: java.net.SocketTimeoutException) {
+                true
+            } finally {
+                socket.soTimeout = timeout
+            }
+        }.getOrDefault(false)
+        var releasedNs: Long = 0L
         fun usable(): Boolean = socket.isConnected && !socket.isClosed && !socket.isInputShutdown && !socket.isOutputShutdown
     }
 
@@ -209,6 +246,7 @@ object HttpCore {
             bodyWriter: (OutputStream) -> Unit = {},
             followRedirects: Boolean = false,
             maxRedirects: Int = 5,
+            allowMoveCompatibility: Boolean = false,
             canReplayBody: Boolean = false,
             retryOnConnectionFailure: () -> Boolean = { true },
             closeConnectionOnNon2xx: Boolean = false,
@@ -221,6 +259,8 @@ object HttpCore {
             }
         ): Int {
             var currentUrl = url
+            var verb = method
+            var seeOther = false
             var currentUser = user
             var currentPass = pass
             var redirects = 0
@@ -228,15 +268,27 @@ object HttpCore {
             lastLocalPolicyReject.set(false)
             while (true) {
                 val (code, location) = requestOnce(
-                    method, currentUrl, currentUser, currentPass, headers, bodyWriter, canReplayBody,
-                    retryOnConnectionFailure, closeConnectionOnNon2xx, responseHeadTimeoutMs, onRequestBodyComplete, onConnection, responseConsumer
+                    verb, currentUrl, currentUser, currentPass, allowMoveCompatibility,
+                    if (seeOther) emptyMap() else headers,
+                    if (seeOther) ({ _: OutputStream -> }) else bodyWriter, seeOther || canReplayBody,
+                    retryOnConnectionFailure, closeConnectionOnNon2xx, responseHeadTimeoutMs,
+                    if (seeOther) ({}) else onRequestBodyComplete, onConnection, responseConsumer
                 )
                 if (!followRedirects || code !in intArrayOf(301, 302, 303, 307, 308)) return code
-                if (!canReplayBody && method !in setOf("GET", "HEAD")) return code
+                // Never convert a mutation into a GET and report its success.
+                if (verb == "MOVE" && code !in setOf(301, 307, 308)) return code
+                if (code == 303) {
+                    if (verb != "HEAD") verb = "GET"
+                    seeOther = true
+                } else if (!canReplayBody && verb !in setOf("GET", "HEAD")) return code
                 if (redirects++ >= maxRedirects) return code
                 val loc = location ?: return code
                 val from = URL(currentUrl)
                 val to = URL(from, loc)
+                if (verb == "MOVE" && (to.userInfo != null || to.ref != null ||
+                        !from.protocol.equals(to.protocol, true) || !from.host.equals(to.host, true) ||
+                        (if (from.port < 0) from.defaultPort else from.port) !=
+                        (if (to.port < 0) to.defaultPort else to.port))) return code
                 if (currentUser.isNotEmpty() || currentPass.isNotEmpty()) {
                     val fromScheme = from.protocol.lowercase(Locale.US)
                     val toScheme = to.protocol.lowercase(Locale.US)
@@ -265,6 +317,7 @@ object HttpCore {
             url: String,
             user: String,
             pass: String,
+            allowMoveCompatibility: Boolean,
             headers: Map<String, String>,
             bodyWriter: (OutputStream) -> Unit,
             canReplayBody: Boolean,
@@ -285,7 +338,9 @@ object HttpCore {
             )
             val code = first.first
             val pathModeRetryableStatus = code == 400 || code == 404
-            if (!pathModeRetryableStatus || !urlHasNonAscii(url)) return first
+            // A staged MOVE has its own identity-checked reconciliation. Never
+            // replay a mutation on a different spelling of a non-ASCII path.
+            if ((method == "MOVE" && !allowMoveCompatibility) || !pathModeRetryableStatus || !urlHasNonAscii(url)) return first
             if (!replaySafe) return first
 
             // Adaptive WebDAV base-path compatibility:
@@ -396,7 +451,8 @@ object HttpCore {
             var authAttempts = 0
             val key = authKey(target, user, pass)
             val customAuth = headers.keys.any { it.equals("Authorization", true) }
-            if (user.isNotEmpty() && !customAuth && requestHasBody(method, headers)) prepareBodyAuth(target, user, pass, key, !authReplaySafe)
+            if (user.isNotEmpty() && !customAuth && requestHasBody(method, headers)
+                && !prepareBodyAuth(target, user, pass, key)) return 401 to null
             while (true) {
                 val conn = acquireConnection(target)
                 try {
@@ -415,22 +471,38 @@ object HttpCore {
                     // synchronous hashing/caching/backing-provider upload inside this interval.
                     // Bound this post-body/server-processing wait; never infer provider commit from
                     // body completion and never use an infinite socket timeout.
-                    val postBodyTimeout = responseHeadTimeoutMs.coerceIn(1_000, 15 * 60_000)
+                    val maxHeadWait = if (method == "MOVE") 60 * 60_000 else 15 * 60_000
+                    val postBodyTimeout = responseHeadTimeoutMs.coerceIn(1_000, maxHeadWait)
                     conn.socket.soTimeout = postBodyTimeout
                     val response = readResponseHead(input)
                     conn.socket.soTimeout = LONG_TRANSFER_TIMEOUT_MS
                     lastRetryAfterMs.set(parseRetryAfterMs(response.headers.firstHeader("retry-after")))
                     val location = response.headers.firstHeader("location")
                     if (response.code == 401 && user.isNotEmpty() && !customAuth) {
-                        val digest = HttpDigest.from(response.headers)
+                        authPrepared.remove(key)
+                        val digest = try { HttpDigest.from(response.headers) } catch (_: IOException) { null }
+                        if (digest == null && target.scheme == "http" && offersBasic(response)
+                            && authReplaySafe && authAttempts++ < 1 && basicChallenges.add(key)) {
+                            digestCache.remove(key)
+                            closeConnection(conn)
+                            continue
+                        }
                         if (digest != null) {
                             digestCache[key] = digest
-                            authPrepared[key] = true
+                            authPrepared[key] = System.nanoTime()
                             if (authReplaySafe && authAttempts++ < 2) {
                                 closeConnection(conn)
                                 continue
                             }
                         }
+                    }
+                    // MOVE needs only the terminal status. Never block on a large
+                    // proxy error page or release unread bytes into the pool.
+                    if (method == "MOVE" && response.code != 204 &&
+                        (response.headers.firstHeader("content-length") != "0" ||
+                            response.headers.firstHeader("transfer-encoding") != null)) {
+                        closeConnection(conn)
+                        return response.code to location
                     }
                     try {
                         responseConsumer(response.code, response.headers, input)
@@ -598,7 +670,7 @@ object HttpCore {
             if (!keepAlive) return PooledConn(target.connKey, openSocket(target))
             while (true) {
                 val cached = keepAlivePool.remove(target.connKey) ?: break
-                if (cached.usable()) return cached
+                if (System.nanoTime() - cached.releasedNs < 10_000_000_000L && cached.usable() && cached.quiet()) return cached
                 closeConnection(cached)
             }
             return PooledConn(target.connKey, openSocket(target))
@@ -609,7 +681,8 @@ object HttpCore {
                 closeConnection(conn)
                 return
             }
-            val old = keepAlivePool.put(conn.key, conn)
+            conn.releasedNs=System.nanoTime()
+        val old = keepAlivePool.put(conn.key, conn)
             if (old != null && old !== conn) closeConnection(old)
         }
 
@@ -649,7 +722,8 @@ object HttpCore {
         sb.append("User-Agent: SpeedBackup-DexHttpCore/Socket\r\n")
         sb.append("Accept: */*\r\n")
         sb.append("Connection: keep-alive\r\n")
-        if (headers.keys.none { it.equals("Authorization", true) }) authHeader(user, pass)?.let { sb.append("Authorization: ").append(it).append("\r\n") }
+        if ((target.scheme == "https" || (user.isNotEmpty() && basicChallenges.contains(authKey(target, user, pass))))
+            && headers.keys.none { it.equals("Authorization", true) }) authHeader(user, pass)?.let { sb.append("Authorization: ").append(it).append("\r\n") }
         for ((k, v) in headers) sb.append(k).append(": ").append(v).append("\r\n")
         sb.append("\r\n")
         out.write(sb.toString().toByteArray(target.requestCharset))
@@ -683,7 +757,7 @@ object HttpCore {
             val transferEncoding = headers["transfer-encoding"]?.joinToString(",")?.lowercase(Locale.US) ?: ""
             val hasKnownBodyLength = headers.containsKey("content-length") || transferEncoding.split(',').map { it.trim() }.contains("chunked")
             val bodylessStatus = code in 100..199 || code == 204 || code == 304
-            val responseKeepAlive = !connection.split(',').map { it.trim() }.contains("close") && (hasKnownBodyLength || bodylessStatus)
+            val responseKeepAlive = code != 101 && parts.first() == "HTTP/1.1" && !connection.split(',').map { it.trim() }.contains("close") && (hasKnownBodyLength || bodylessStatus)
             return ResponseHead(code, message, headers, responseKeepAlive)
         }
     }
@@ -691,11 +765,12 @@ object HttpCore {
     fun readHttpLine(input: InputStream): String {
         var bytes = ByteArray(128)
         var size = 0
+        var wireSize = 0
         while (true) {
             val b = input.read()
             if (b == -1) throw EOFException("truncated HTTP line")
             if (b == '\n'.code) break
-            if (size >= 65536) throw java.io.IOException("HTTP line too long")
+            if (++wireSize > 65536) throw java.io.IOException("HTTP line too long")
             if (b != '\r'.code) {
                 if (size == bytes.size) bytes = bytes.copyOf(bytes.size * 2)
                 bytes[size++] = b.toByte()
@@ -866,9 +941,9 @@ object HttpCore {
                     continue
                 }
             }
-            val bytes = c.toString().toByteArray(StandardCharsets.UTF_8)
+            val bytes = String(Character.toChars(s.codePointAt(i))).toByteArray(StandardCharsets.UTF_8)
             out.write(bytes, 0, bytes.size)
-            i++
+            i += Character.charCount(s.codePointAt(i))
         }
         return String(out.toByteArray(), StandardCharsets.UTF_8)
     }

@@ -1,11 +1,11 @@
 {
   "sourceInputs": {
-    "webview/app/build.gradle.kts": "f2ae0189aeba9bfa0078b8b9e5cea6ec6f12f0a5a870abf93b7e4fd8ef523fcc",
-    "dex/app/build.gradle.kts": "89c2d6f281fbb3557f25524d179a5f4990b0635cc244986c78cf14264ae74097",
+    "webview/app/build.gradle.kts": "dd23f1e4ac113b8392a1c9834b58e84efa28420ac1da2ee9252ad62625d96b94",
+    "dex/app/build.gradle.kts": "106c3788896f2c3ad1dabd5f9b7b1fdd4973b2360519101e1b8a0d08046647f9",
     "dex/hiddenapi/build.gradle.kts": "b9a7deb0012a6652129216e7be999b655e9ea72e4f14d1f548d5ca76859c05b9",
-    "dex/gradle/libs.versions.toml": "8158b8473aa142c8465ed60c4b44e881e0b38db56f3392314775a50c78be34c2",
-    "rust/Cargo.toml": "19ab1911e1ad147e6ea3e401b5153df26b04dd8b1cdad76fe76ffe96e916a433",
-    "rust/Cargo.lock": "3f7fcd7f26d7966e53d89e164821e908a1672c3e9fc6b788d903707ff15fe10c"
+    "dex/gradle/libs.versions.toml": "f3b2a5cb91e395541e22712a5f599af163fc3fd7434140a7a2f40cd67bd6d1db",
+    "rust/Cargo.toml": "8fed33451c8cb28cff04c99d66eec20ecd710821b9d243ff9de6bf6a955e1fdb",
+    "rust/Cargo.lock": "e40635ba3517258d215490809200d614ee0c88ee542a37b40f4287d7a53e8928"
   },
   "entries": [
     {
@@ -1363,30 +1363,30 @@
       "coordinate": "com.github.topjohnwu.libsu:core:6.0.0-4910d8dc-SNAPSHOT"
     },
     {
-      "id": "com.google.code.gson:gson:2.15.1-d9b5079e-SNAPSHOT",
+      "id": "com.google.code.gson:gson:2.15.1-b222bd63-SNAPSHOT",
       "name": "gson",
       "author": "Google",
-      "version": "2.15.1-d9b5079e-SNAPSHOT",
+      "version": "2.15.1-b222bd63-SNAPSHOT",
       "license": "Apache-2.0",
       "url": "https://github.com/google/gson",
-      "description": "Source snapshot d9b5079eaa4567219771bba6d04289cf45c7589b",
+      "description": "Source snapshot b222bd63834fe33649c621ecf25b8b1d1f9b0640",
       "components": [
         "Dex"
       ],
-      "coordinate": "com.google.code.gson:gson:2.15.1-d9b5079e-SNAPSHOT"
+      "coordinate": "com.google.code.gson:gson:2.15.1-b222bd63-SNAPSHOT"
     },
     {
-      "id": "com.google.errorprone:error_prone_annotations:2.53.0",
+      "id": "com.google.errorprone:error_prone_annotations:2.54.0",
       "name": "error-prone annotations",
       "author": "Google",
-      "version": "2.53.0",
+      "version": "2.54.0",
       "license": "Apache 2.0",
       "url": "https://github.com/google/error-prone",
       "description": "",
       "components": [
         "Dex"
       ],
-      "coordinate": "com.google.errorprone:error_prone_annotations:2.53.0"
+      "coordinate": "com.google.errorprone:error_prone_annotations:2.54.0"
     },
     {
       "id": "com.google.guava:listenablefuture:1.0",
@@ -2366,43 +2366,43 @@
       "coordinate": "org.jspecify:jspecify:1.0.1"
     },
     {
-      "id": "org.lsposed.hiddenapibypass:hiddenapibypass:6.2-4efc64fc-SNAPSHOT",
+      "id": "org.lsposed.hiddenapibypass:hiddenapibypass:6.2-bb0757cb-SNAPSHOT",
       "name": "hiddenapibypass",
       "author": "LSPosed",
-      "version": "6.2-4efc64fc-SNAPSHOT",
+      "version": "6.2-bb0757cb-SNAPSHOT",
       "license": "Apache-2.0",
       "url": "https://github.com/LSPosed/AndroidHiddenApiBypass",
-      "description": "Source snapshot 4efc64fcada7df15e7b5ba068e774343b760270d",
+      "description": "Source snapshot bb0757cb80ae9daff556c2389054e82368d116f7",
       "components": [
         "Dex"
       ],
-      "coordinate": "org.lsposed.hiddenapibypass:hiddenapibypass:6.2-4efc64fc-SNAPSHOT"
+      "coordinate": "org.lsposed.hiddenapibypass:hiddenapibypass:6.2-bb0757cb-SNAPSHOT"
     },
     {
-      "id": "top.yukonga.miuix.kmp:miuix-core-android:0.9.5-d15a2e2-sb2-SNAPSHOT",
+      "id": "top.yukonga.miuix.kmp:miuix-core-android:0.9.5-25f832f-sb3-SNAPSHOT",
       "name": "miuix-core",
       "author": "compose-miuix-ui",
-      "version": "0.9.5-d15a2e2-sb2-SNAPSHOT",
+      "version": "0.9.5-25f832f-sb3-SNAPSHOT",
       "license": "The Apache Software License, Version 2.0",
       "url": "https://github.com/compose-miuix-ui/miuix",
       "description": "Core utilities for Miuix",
       "components": [
         "APK／WebUI"
       ],
-      "coordinate": "top.yukonga.miuix.kmp:miuix-core-android:0.9.5-d15a2e2-sb2-SNAPSHOT"
+      "coordinate": "top.yukonga.miuix.kmp:miuix-core-android:0.9.5-25f832f-sb3-SNAPSHOT"
     },
     {
-      "id": "top.yukonga.miuix.kmp:miuix-core:0.9.5-d15a2e2-sb2-SNAPSHOT",
+      "id": "top.yukonga.miuix.kmp:miuix-core:0.9.5-25f832f-sb3-SNAPSHOT",
       "name": "miuix-core",
       "author": "compose-miuix-ui",
-      "version": "0.9.5-d15a2e2-sb2-SNAPSHOT",
+      "version": "0.9.5-25f832f-sb3-SNAPSHOT",
       "license": "The Apache Software License, Version 2.0",
       "url": "https://github.com/compose-miuix-ui/miuix",
       "description": "Core utilities for Miuix",
       "components": [
         "APK／WebUI"
       ],
-      "coordinate": "top.yukonga.miuix.kmp:miuix-core:0.9.5-d15a2e2-sb2-SNAPSHOT"
+      "coordinate": "top.yukonga.miuix.kmp:miuix-core:0.9.5-25f832f-sb3-SNAPSHOT"
     },
     {
       "id": "top.yukonga.miuix.kmp:miuix-icons-android:0.9.5-b00169b-sb1-SNAPSHOT",
@@ -2418,134 +2418,134 @@
       "coordinate": "top.yukonga.miuix.kmp:miuix-icons-android:0.9.5-b00169b-sb1-SNAPSHOT"
     },
     {
-      "id": "top.yukonga.miuix.kmp:miuix-icons-symbol-android:0.9.5-d15a2e2-sb2-SNAPSHOT",
+      "id": "top.yukonga.miuix.kmp:miuix-icons-symbol-android:0.9.5-25f832f-sb3-SNAPSHOT",
       "name": "miuix-icons-symbol",
       "author": "compose-miuix-ui",
-      "version": "0.9.5-d15a2e2-sb2-SNAPSHOT",
+      "version": "0.9.5-25f832f-sb3-SNAPSHOT",
       "license": "The Apache Software License, Version 2.0",
       "url": "https://github.com/compose-miuix-ui/miuix",
       "description": "Built-in variable symbol icon library for Miuix",
       "components": [
         "APK／WebUI"
       ],
-      "coordinate": "top.yukonga.miuix.kmp:miuix-icons-symbol-android:0.9.5-d15a2e2-sb2-SNAPSHOT"
+      "coordinate": "top.yukonga.miuix.kmp:miuix-icons-symbol-android:0.9.5-25f832f-sb3-SNAPSHOT"
     },
     {
-      "id": "top.yukonga.miuix.kmp:miuix-icons-symbol:0.9.5-d15a2e2-sb2-SNAPSHOT",
+      "id": "top.yukonga.miuix.kmp:miuix-icons-symbol:0.9.5-25f832f-sb3-SNAPSHOT",
       "name": "miuix-icons-symbol",
       "author": "compose-miuix-ui",
-      "version": "0.9.5-d15a2e2-sb2-SNAPSHOT",
+      "version": "0.9.5-25f832f-sb3-SNAPSHOT",
       "license": "The Apache Software License, Version 2.0",
       "url": "https://github.com/compose-miuix-ui/miuix",
       "description": "Built-in variable symbol icon library for Miuix",
       "components": [
         "APK／WebUI"
       ],
-      "coordinate": "top.yukonga.miuix.kmp:miuix-icons-symbol:0.9.5-d15a2e2-sb2-SNAPSHOT"
+      "coordinate": "top.yukonga.miuix.kmp:miuix-icons-symbol:0.9.5-25f832f-sb3-SNAPSHOT"
     },
     {
-      "id": "top.yukonga.miuix.kmp:miuix-material-android:0.9.5-d15a2e2-sb2-SNAPSHOT",
+      "id": "top.yukonga.miuix.kmp:miuix-material-android:0.9.5-25f832f-sb3-SNAPSHOT",
       "name": "miuix-material",
       "author": "compose-miuix-ui",
-      "version": "0.9.5-d15a2e2-sb2-SNAPSHOT",
+      "version": "0.9.5-25f832f-sb3-SNAPSHOT",
       "license": "The Apache Software License, Version 2.0",
       "url": "https://github.com/compose-miuix-ui/miuix",
       "description": "Material and render primitives for Miuix",
       "components": [
         "APK／WebUI"
       ],
-      "coordinate": "top.yukonga.miuix.kmp:miuix-material-android:0.9.5-d15a2e2-sb2-SNAPSHOT"
+      "coordinate": "top.yukonga.miuix.kmp:miuix-material-android:0.9.5-25f832f-sb3-SNAPSHOT"
     },
     {
-      "id": "top.yukonga.miuix.kmp:miuix-material:0.9.5-d15a2e2-sb2-SNAPSHOT",
+      "id": "top.yukonga.miuix.kmp:miuix-material:0.9.5-25f832f-sb3-SNAPSHOT",
       "name": "miuix-material",
       "author": "compose-miuix-ui",
-      "version": "0.9.5-d15a2e2-sb2-SNAPSHOT",
+      "version": "0.9.5-25f832f-sb3-SNAPSHOT",
       "license": "The Apache Software License, Version 2.0",
       "url": "https://github.com/compose-miuix-ui/miuix",
       "description": "Material and render primitives for Miuix",
       "components": [
         "APK／WebUI"
       ],
-      "coordinate": "top.yukonga.miuix.kmp:miuix-material:0.9.5-d15a2e2-sb2-SNAPSHOT"
+      "coordinate": "top.yukonga.miuix.kmp:miuix-material:0.9.5-25f832f-sb3-SNAPSHOT"
     },
     {
-      "id": "top.yukonga.miuix.kmp:miuix-nav-android:0.9.5-d15a2e2-sb2-SNAPSHOT",
+      "id": "top.yukonga.miuix.kmp:miuix-nav-android:0.9.5-25f832f-sb3-SNAPSHOT",
       "name": "miuix-nav",
       "author": "compose-miuix-ui",
-      "version": "0.9.5-d15a2e2-sb2-SNAPSHOT",
+      "version": "0.9.5-25f832f-sb3-SNAPSHOT",
       "license": "The Apache Software License, Version 2.0",
       "url": "https://github.com/compose-miuix-ui/miuix",
       "description": "Self-contained navigation runtime for Miuix",
       "components": [
         "APK／WebUI"
       ],
-      "coordinate": "top.yukonga.miuix.kmp:miuix-nav-android:0.9.5-d15a2e2-sb2-SNAPSHOT"
+      "coordinate": "top.yukonga.miuix.kmp:miuix-nav-android:0.9.5-25f832f-sb3-SNAPSHOT"
     },
     {
-      "id": "top.yukonga.miuix.kmp:miuix-preference-android:0.9.5-d15a2e2-sb2-SNAPSHOT",
+      "id": "top.yukonga.miuix.kmp:miuix-preference-android:0.9.5-25f832f-sb3-SNAPSHOT",
       "name": "miuix-preference",
       "author": "compose-miuix-ui",
-      "version": "0.9.5-d15a2e2-sb2-SNAPSHOT",
+      "version": "0.9.5-25f832f-sb3-SNAPSHOT",
       "license": "The Apache Software License, Version 2.0",
       "url": "https://github.com/compose-miuix-ui/miuix",
       "description": "Preference components for Miuix",
       "components": [
         "APK／WebUI"
       ],
-      "coordinate": "top.yukonga.miuix.kmp:miuix-preference-android:0.9.5-d15a2e2-sb2-SNAPSHOT"
+      "coordinate": "top.yukonga.miuix.kmp:miuix-preference-android:0.9.5-25f832f-sb3-SNAPSHOT"
     },
     {
-      "id": "top.yukonga.miuix.kmp:miuix-squircle-android:0.9.5-d15a2e2-sb2-SNAPSHOT",
+      "id": "top.yukonga.miuix.kmp:miuix-squircle-android:0.9.5-25f832f-sb3-SNAPSHOT",
       "name": "miuix-squircle",
       "author": "compose-miuix-ui",
-      "version": "0.9.5-d15a2e2-sb2-SNAPSHOT",
+      "version": "0.9.5-25f832f-sb3-SNAPSHOT",
       "license": "The Apache Software License, Version 2.0",
       "url": "https://github.com/compose-miuix-ui/miuix",
       "description": "Squircle corner library for Miuix",
       "components": [
         "APK／WebUI"
       ],
-      "coordinate": "top.yukonga.miuix.kmp:miuix-squircle-android:0.9.5-d15a2e2-sb2-SNAPSHOT"
+      "coordinate": "top.yukonga.miuix.kmp:miuix-squircle-android:0.9.5-25f832f-sb3-SNAPSHOT"
     },
     {
-      "id": "top.yukonga.miuix.kmp:miuix-squircle:0.9.5-d15a2e2-sb2-SNAPSHOT",
+      "id": "top.yukonga.miuix.kmp:miuix-squircle:0.9.5-25f832f-sb3-SNAPSHOT",
       "name": "miuix-squircle",
       "author": "compose-miuix-ui",
-      "version": "0.9.5-d15a2e2-sb2-SNAPSHOT",
+      "version": "0.9.5-25f832f-sb3-SNAPSHOT",
       "license": "The Apache Software License, Version 2.0",
       "url": "https://github.com/compose-miuix-ui/miuix",
       "description": "Squircle corner library for Miuix",
       "components": [
         "APK／WebUI"
       ],
-      "coordinate": "top.yukonga.miuix.kmp:miuix-squircle:0.9.5-d15a2e2-sb2-SNAPSHOT"
+      "coordinate": "top.yukonga.miuix.kmp:miuix-squircle:0.9.5-25f832f-sb3-SNAPSHOT"
     },
     {
-      "id": "top.yukonga.miuix.kmp:miuix-ui-android:0.9.5-d15a2e2-sb2-SNAPSHOT",
+      "id": "top.yukonga.miuix.kmp:miuix-ui-android:0.9.5-25f832f-sb3-SNAPSHOT",
       "name": "miuix-ui",
       "author": "compose-miuix-ui",
-      "version": "0.9.5-d15a2e2-sb2-SNAPSHOT",
+      "version": "0.9.5-25f832f-sb3-SNAPSHOT",
       "license": "The Apache Software License, Version 2.0",
       "url": "https://github.com/compose-miuix-ui/miuix",
       "description": "A UI library for Compose Multiplatform",
       "components": [
         "APK／WebUI"
       ],
-      "coordinate": "top.yukonga.miuix.kmp:miuix-ui-android:0.9.5-d15a2e2-sb2-SNAPSHOT"
+      "coordinate": "top.yukonga.miuix.kmp:miuix-ui-android:0.9.5-25f832f-sb3-SNAPSHOT"
     },
     {
-      "id": "top.yukonga.miuix.kmp:miuix-ui:0.9.5-d15a2e2-sb2-SNAPSHOT",
+      "id": "top.yukonga.miuix.kmp:miuix-ui:0.9.5-25f832f-sb3-SNAPSHOT",
       "name": "miuix-ui",
       "author": "compose-miuix-ui",
-      "version": "0.9.5-d15a2e2-sb2-SNAPSHOT",
+      "version": "0.9.5-25f832f-sb3-SNAPSHOT",
       "license": "The Apache Software License, Version 2.0",
       "url": "https://github.com/compose-miuix-ui/miuix",
       "description": "A UI library for Compose Multiplatform",
       "components": [
         "APK／WebUI"
       ],
-      "coordinate": "top.yukonga.miuix.kmp:miuix-ui:0.9.5-d15a2e2-sb2-SNAPSHOT"
+      "coordinate": "top.yukonga.miuix.kmp:miuix-ui:0.9.5-25f832f-sb3-SNAPSHOT"
     }
   ]
 }

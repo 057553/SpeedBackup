@@ -28,7 +28,7 @@ object GlassMaterial {
         var transparency by mutableFloatStateOf(transparency.toFloat())
         val opacity:Float get()=(1f-transparency/100f).coerceIn(0f,1f)
     }
-    val LocalControls=staticCompositionLocalOf { Controls() }
+    val LocalControls=compositionLocalOf { Controls() }
     // Scroll start/stop changes frequently. Invalidate only sampling consumers,
     // not every setting/control beneath NativeChrome's provider.
     val LocalActive=compositionLocalOf { true }

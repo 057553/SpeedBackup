@@ -64,7 +64,8 @@ import kotlinx.coroutines.delay
     var settle by remember{mutableStateOf<Job?>(null)}
     var pendingOrigin by remember{mutableStateOf<String?>(null)}
     var committedOrigin by remember{mutableStateOf<String?>(null)}
-    val backProgress=if(previewOrigin==route)progress.value else 0f
+    // Only the graphics layer needs the exact fraction on every gesture frame.
+    val backMoving by remember(route,progress){derivedStateOf { previewOrigin==route && progress.value>0f }}
     LaunchedEffect(route,backRoute,pendingOrigin){
         val origin=pendingOrigin ?: return@LaunchedEffect
         if(route!=origin){pendingOrigin=null;return@LaunchedEffect}
@@ -105,12 +106,12 @@ import kotlinx.coroutines.delay
             throw cancelled
         }
     }
-    LaunchedEffect(route,transition.isRunning,backProgress>0f,pendingOrigin){
-        notify(transition.isRunning||backProgress>0f||pendingOrigin!=null)
+    LaunchedEffect(route,transition.isRunning,backMoving,pendingOrigin){
+        notify(transition.isRunning||backMoving||pendingOrigin!=null)
         // Keep bounded parent snapshots for predictive preview, not just outgoing transitions.
     }
     DisposableEffect(Unit){onDispose{notify(false)}}
-    val preview=previewRoute.takeIf{previewOrigin==route&&backRoute==it&&backProgress>0f}?.let{models[it]}
+    val preview=previewRoute.takeIf{previewOrigin==route&&backRoute==it&&backMoving}?.let{models[it]}
     Box(modifier) {
         if(preview!=null)CompositionLocalProvider(LocalNativeNavigationActive provides false){
             Box(Modifier.fillMaxSize()){content(preview)}
@@ -134,7 +135,7 @@ import kotlinx.coroutines.delay
                 }){content(model)}
             } }
         }
-        if((transition.isRunning&&!liveMenuInput)||backProgress>0f||pendingOrigin!=null)Box(Modifier.fillMaxSize().pointerInput(Unit){
+        if((transition.isRunning&&!liveMenuInput)||backMoving||pendingOrigin!=null)Box(Modifier.fillMaxSize().pointerInput(Unit){
             awaitPointerEventScope {while(true)awaitPointerEvent().changes.forEach{it.consume()}}
         })
     }

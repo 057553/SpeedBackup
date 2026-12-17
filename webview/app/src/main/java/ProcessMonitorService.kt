@@ -524,7 +524,7 @@ class ProcessMonitorService:Service() {
             ).surfaceContainerLow.toArgb()
         }else{
             val dynamic=values["miuix-monet"]=="on" &&
-                values["appearance"]!="night" && values["appearance"]!="space" && Build.VERSION.SDK_INT>=31
+                values["appearance"]!="night" && values["appearance"]!="space" && values["appearance"]!="crimson" && Build.VERSION.SDK_INT>=31
             NativeMiuixColors.make(
                 NativeMiuixColors.systemSeed(this,dark),dark,dynamic,
                 "TonalSpot","SPEC_2025"

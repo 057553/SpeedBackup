@@ -22,7 +22,9 @@ public final class DaemonSupervisorUtil {
             System.out.println(DexBuildInfo.VERSION_DISPLAY);
             return;
         }
-        if (!"supervise".equals(args[0])) { usage(); System.exit(2); }
+        if ("supervise-pending".equals(args[0])) {
+            if (System.in.read() != '1') return;
+        } else if (!"supervise".equals(args[0])) { usage(); System.exit(2); }
         if (args.length < 8) { usage(); System.exit(2); }
         String component = safe(args[1]);
         File pidFile = new File(args[2]);
@@ -36,6 +38,7 @@ public final class DaemonSupervisorUtil {
         if (ownerPid <= 1 || DaemonBootstrap.readProcStarttime(ownerPid) == null) System.exit(0);
         Long ownerStart = DaemonBootstrap.readProcStarttime(ownerPid);
         DaemonHardening.protectSelf("supervisor-" + component);
+        int consecutiveFailures = 0;
         int restartCount = 0;
         long lastRestart = 0L;
         int expectedDaemonPid = -1;
@@ -57,14 +60,24 @@ public final class DaemonSupervisorUtil {
                     && daemonStart.equals(expectedDaemonStart);
             boolean socketOk = socketPath == null || "-".equals(socketPath) || new File(socketPath).exists();
             if (alive && socketOk) {
+                consecutiveFailures = 0;
                 DaemonHardening.protectPid(daemonPid, component);
                 continue;
             }
-            long now = System.currentTimeMillis();
-            if (now - lastRestart < Math.max(1000L, intervalMs)) continue;
+            // A delayed bind is not evidence of death. Never launch a second owner.
+            if (alive || (expectedDaemonStart != null &&
+                    expectedDaemonStart.equals(DaemonBootstrap.readProcStarttime(expectedDaemonPid)))) continue;
+            long now = android.os.SystemClock.elapsedRealtime();
+            long backoff = Math.min(30000L, Math.max(1000L, intervalMs) << Math.min(5, consecutiveFailures));
+            if (lastRestart != 0L && now - lastRestart < backoff) continue;
+            consecutiveFailures++;
             lastRestart = now;
             restartCount++;
             int startedPid = startDaemon(command, pidFile, component, restartCount);
+            if (restartCount <= 3 || restartCount % 10 == 0)
+                DiagnosticLog.write("daemon_health.log", "DAEMON_RESTART epochMs=" + System.currentTimeMillis()
+                        + " component=" + component + " previousPid=" + daemonPid
+                        + " attempt=" + restartCount + " spawnedPid=" + startedPid);
             expectedDaemonPid = startedPid;
             expectedDaemonStart = startedPid > 1 ? DaemonBootstrap.readProcStarttime(startedPid) : null;
         }
@@ -73,6 +86,7 @@ public final class DaemonSupervisorUtil {
     private static int startDaemon(List<String> command, File pidFile, String component, int restartCount) {
         try {
             ProcessBuilder pb = new ProcessBuilder(command);
+            pb.redirectInput(new File("/dev/null"));
             pb.redirectErrorStream(true);
             pb.redirectOutput(ProcessBuilder.Redirect.appendTo(new File("/dev/null")));
             Process p = pb.start();

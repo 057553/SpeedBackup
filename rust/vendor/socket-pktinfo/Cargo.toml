@@ -13,9 +13,13 @@
 edition = "2018"
 rust-version = "1.71.0"
 name = "socket-pktinfo"
-version = "0.4.2"
+version = "0.4.3"
 authors = ["pixsperdavid <david@pixsper.com>"]
 build = false
+exclude = [
+    ".github",
+    ".idea",
+]
 autolib = false
 autobins = false
 autoexamples = false
@@ -47,11 +51,19 @@ path = "tests/ipv4_test.rs"
 name = "ipv6_test"
 path = "tests/ipv6_test.rs"
 
+[[test]]
+name = "loopback"
+path = "tests/loopback.rs"
+
+[[test]]
+name = "socket2_parity"
+path = "tests/socket2_parity.rs"
+
 [dependencies.socket2]
 version = "0.6"
 features = ["all"]
 
-[dev-dependencies.network-interface]
+[target.'cfg(not(target_os = "illumos"))'.dev-dependencies.network-interface]
 version = "2.0.5"
 
 [target."cfg(not(windows))".dependencies.libc]

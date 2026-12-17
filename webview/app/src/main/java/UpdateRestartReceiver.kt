@@ -13,19 +13,19 @@ class UpdateRestartReceiver : BroadcastReceiver() {
         val prefs = context.getSharedPreferences("self-update", Context.MODE_PRIVATE)
         val expected = prefs.getString("restart-version", null)
         val restart = expected != null && expected == info.versionName
-        val scheduled = java.io.File(context.filesDir, ".speedbackup/schedule").isDirectory
-        if (!restart && !scheduled) return
+        val deployed = java.io.File(context.filesDir, ".speedbackup").isDirectory
+        if (!restart && !deployed) return
         if (restart) prefs.edit().remove("restart-version").commit()
         val completion = goAsync()
         Thread({
             try {
-                if (scheduled) {
-                    val cmd = scheduleUpdateCommand(context.filesDir, context.applicationInfo.sourceDir,
+                if (deployed) {
+                    val cmd = scheduleUpdateCommand(context.applicationInfo.sourceDir,
                         info.lastUpdateTime.toString(), android.os.Process.myUid() / 100000)
                     runCatching {
                         val worker = ProcessBuilder("su","-c",cmd).redirectErrorStream(true).start()
                         if (!worker.waitFor(5, TimeUnit.SECONDS)) worker.destroyForcibly()
-                    }.onFailure { Log.w("SpeedBackupUpdate","排程更新啟動失敗",it) }
+                    }.onFailure { Log.w("SpeedBackupUpdate","後端更新啟動失敗",it) }
                 }
                 if (!restart) return@Thread
                 val component = context.packageName + "/.LauncherActivity"

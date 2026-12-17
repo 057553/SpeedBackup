@@ -13,8 +13,8 @@ final class BoundedShell {
         Result(int code, String output) { this.code = code; this.output = output; }
     }
 
-    static Result run(String command, long timeoutMillis) throws Exception {
-        Process process = new ProcessBuilder("sh", "-c", "exec " + command).redirectErrorStream(true).start();
+    static Result run(long timeoutMillis, String... command) throws Exception {
+        Process process = new ProcessBuilder(command).redirectErrorStream(true).start();
         long deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(timeoutMillis);
         ByteArrayOutputStream output = new ByteArrayOutputStream();
         InputStream input = process.getInputStream();

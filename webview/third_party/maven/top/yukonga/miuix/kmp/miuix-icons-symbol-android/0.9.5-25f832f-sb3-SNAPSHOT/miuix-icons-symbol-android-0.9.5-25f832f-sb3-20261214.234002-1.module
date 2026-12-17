@@ -1,0 +1,123 @@
+{
+  "formatVersion": "1.1",
+  "component": {
+    "url": "../../miuix-icons-symbol/0.9.5-25f832f-sb3-SNAPSHOT/miuix-icons-symbol-0.9.5-25f832f-sb3-SNAPSHOT.module",
+    "group": "top.yukonga.miuix.kmp",
+    "module": "miuix-icons-symbol",
+    "version": "0.9.5-25f832f-sb3-SNAPSHOT",
+    "attributes": {
+      "org.gradle.status": "integration"
+    }
+  },
+  "createdBy": {
+    "gradle": {
+      "version": "9.9.4"
+    }
+  },
+  "variants": [
+    {
+      "name": "androidApiElements-published",
+      "attributes": {
+        "org.gradle.category": "library",
+        "org.gradle.jvm.environment": "android",
+        "org.gradle.libraryelements": "aar",
+        "org.gradle.usage": "java-api",
+        "org.jetbrains.kotlin.platform.type": "androidJvm"
+      },
+      "dependencies": [
+        {
+          "group": "top.yukonga.miuix.kmp",
+          "module": "miuix-core",
+          "version": {
+            "requires": "0.9.5-25f832f-sb3-SNAPSHOT"
+          }
+        },
+        {
+          "group": "org.jetbrains.kotlin",
+          "module": "kotlin-stdlib",
+          "version": {
+            "requires": "2.5.0"
+          }
+        }
+      ],
+      "files": [
+        {
+          "name": "miuix-icons-symbol.aar",
+          "url": "miuix-icons-symbol-android-0.9.5-25f832f-sb3-SNAPSHOT.aar",
+          "size": 1068911,
+          "sha512": "a15c54d3010c3b6d045a9190ba3498984de4a791c833e88d3a1639297fb4cc1570df5cb165db2cb7d3118c51ec4ada6489e7219ef7759b07c4c51e1b03d1c4af",
+          "sha256": "32aca844e25bb94db067fae44973b5b40a6b92d7db5080bcbf08d144e77811e5",
+          "sha1": "42414aafdb30f5c86be2f49d0ffccb6df88b55de",
+          "md5": "e52a005e6831845d5875e722a2cba98a"
+        }
+      ]
+    },
+    {
+      "name": "androidRuntimeElements-published",
+      "attributes": {
+        "org.gradle.category": "library",
+        "org.gradle.jvm.environment": "android",
+        "org.gradle.libraryelements": "aar",
+        "org.gradle.usage": "java-runtime",
+        "org.jetbrains.kotlin.platform.type": "androidJvm"
+      },
+      "dependencies": [
+        {
+          "group": "top.yukonga.miuix.kmp",
+          "module": "miuix-core",
+          "version": {
+            "requires": "0.9.5-25f832f-sb3-SNAPSHOT"
+          }
+        },
+        {
+          "group": "org.jetbrains.kotlin",
+          "module": "kotlin-stdlib",
+          "version": {
+            "requires": "2.5.0"
+          }
+        },
+        {
+          "group": "org.jetbrains.compose.foundation",
+          "module": "foundation",
+          "version": {
+            "requires": "1.13.0"
+          }
+        }
+      ],
+      "files": [
+        {
+          "name": "miuix-icons-symbol.aar",
+          "url": "miuix-icons-symbol-android-0.9.5-25f832f-sb3-SNAPSHOT.aar",
+          "size": 1068911,
+          "sha512": "a15c54d3010c3b6d045a9190ba3498984de4a791c833e88d3a1639297fb4cc1570df5cb165db2cb7d3118c51ec4ada6489e7219ef7759b07c4c51e1b03d1c4af",
+          "sha256": "32aca844e25bb94db067fae44973b5b40a6b92d7db5080bcbf08d144e77811e5",
+          "sha1": "42414aafdb30f5c86be2f49d0ffccb6df88b55de",
+          "md5": "e52a005e6831845d5875e722a2cba98a"
+        }
+      ]
+    },
+    {
+      "name": "androidSourcesElements-published",
+      "attributes": {
+        "org.gradle.category": "documentation",
+        "org.gradle.dependency.bundling": "external",
+        "org.gradle.docstype": "sources",
+        "org.gradle.jvm.environment": "android",
+        "org.gradle.libraryelements": "jar",
+        "org.gradle.usage": "java-runtime",
+        "org.jetbrains.kotlin.platform.type": "androidJvm"
+      },
+      "files": [
+        {
+          "name": "miuix-icons-symbol-android-0.9.5-25f832f-sb3-SNAPSHOT-sources.jar",
+          "url": "miuix-icons-symbol-android-0.9.5-25f832f-sb3-SNAPSHOT-sources.jar",
+          "size": 659073,
+          "sha512": "bbb663e05a79d8e61f5719672ff02d463df5b25984caac0441b4b46a45fde5ebff752d06edb810597f33e18745a9d97924b560f3406a6da071d52de552a547c8",
+          "sha256": "7bc269981c187002bf7867775dcf48d8e4ef96ab98000a8b3881ece4510ec5f3",
+          "sha1": "baa89c556878afb5313743fd2cbfdfd047073768",
+          "md5": "e295a790b2c2a4bba6f44ee8f1c8ae3f"
+        }
+      ]
+    }
+  ]
+}

@@ -11,6 +11,7 @@ use std::net::Shutdown;
 use std::os::fd::FromRawFd;
 use std::os::unix::ffi::OsStringExt;
 use std::os::unix::fs::OpenOptionsExt;
+
 use std::os::unix::net::UnixStream;
 
 const VERSION: &str = speedbackup_native_rs::versions::UNIXSOCK;
@@ -25,7 +26,6 @@ struct SockAddrUn {
     sun_path: [std::os::raw::c_char; UNIX_SUN_PATH_MAX],
 }
 
-
 extern "C" {
     fn open(path: *const std::os::raw::c_char, flags: i32, ...) -> i32;
     fn write(fd: i32, buf: *const std::os::raw::c_void, count: usize) -> isize;
@@ -37,7 +37,13 @@ extern "C" {
     fn getpid() -> i32;
     fn getppid() -> i32;
     fn kill(pid: i32, sig: i32) -> i32;
-    fn prctl(option: i32, a: std::os::raw::c_ulong, b: std::os::raw::c_ulong, c: std::os::raw::c_ulong, d: std::os::raw::c_ulong) -> i32;
+    fn prctl(
+        option: i32,
+        a: std::os::raw::c_ulong,
+        b: std::os::raw::c_ulong,
+        c: std::os::raw::c_ulong,
+        d: std::os::raw::c_ulong,
+    ) -> i32;
     fn waitpid(pid: i32, status: *mut i32, options: i32) -> i32;
     fn signal(sig: i32, handler: usize) -> usize;
     fn _exit(status: i32) -> !;
@@ -95,7 +101,9 @@ fn parse_relay_args(args: &[String], start: usize) -> Result<(Option<String>, bo
 #[derive(Debug)]
 struct HeaderEof(Vec<u8>);
 impl std::fmt::Display for HeaderEof {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result { write!(f, "EPROTO") }
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "EPROTO")
+    }
 }
 impl std::error::Error for HeaderEof {}
 
@@ -412,7 +420,10 @@ fn connect_unix_socket(path: &str) -> io::Result<UnixStream> {
     connect_unix_socket_timeout(path, None)
 }
 
-fn connect_unix_socket_timeout(path: &str, timeout: Option<std::time::Duration>) -> io::Result<UnixStream> {
+pub(crate) fn connect_unix_socket_timeout(
+    path: &str,
+    timeout: Option<std::time::Duration>,
+) -> io::Result<UnixStream> {
     if !path.starts_with('/') {
         return Err(io::Error::from_raw_os_error(22));
     }
@@ -425,7 +436,9 @@ fn connect_unix_socket_timeout(path: &str, timeout: Option<std::time::Duration>)
         return Err(io::Error::last_os_error());
     }
     let stream = unsafe { UnixStream::from_raw_fd(fd) };
-    if let Some(timeout) = timeout { stream.set_write_timeout(Some(timeout))?; }
+    if let Some(timeout) = timeout {
+        stream.set_write_timeout(Some(timeout))?;
+    }
     let mut addr = SockAddrUn {
         sun_family: AF_UNIX as u16,
         sun_path: [0; UNIX_SUN_PATH_MAX],
@@ -448,7 +461,6 @@ fn connect_unix_socket_timeout(path: &str, timeout: Option<std::time::Duration>)
     }
     Ok(stream)
 }
-
 
 fn copy_request_to_socket(conn: &mut Conn) -> i32 {
     let mut stdin = io::stdin().lock();
@@ -496,9 +508,16 @@ fn relay_response(
     conn: Conn,
     header_file: Option<String>,
     allow_plain_response: bool,
+    dav: bool,
+    receipt: Option<&mut Option<(String, String)>>,
+    sink: Option<&mut dyn Write>,
 ) -> (i32, bool) {
     let mut reader = BufReader::with_capacity(COPY_BUFFER_SIZE, conn);
-    let mut stdout = io::stdout().lock();
+    let mut standard = io::stdout().lock();
+    let mut stdout: &mut dyn Write = match sink {
+        Some(w) => w,
+        None => &mut standard,
+    };
     let mut response_result = 0i32;
     let mut consumer_closed = false;
     let mut body_mode: i64 = -1;
@@ -523,8 +542,13 @@ fn relay_response(
                         response_result = -1;
                     } else {
                         body_mode = -1;
-                        let partial = e.get_ref().and_then(|e| e.downcast_ref::<HeaderEof>()).map(|e| e.0.as_slice()).unwrap_or(&[]);
-                        if write_plain_stdout_exact(&mut stdout, &[&line1, b"\n", partial]).is_err() {
+                        let partial = e
+                            .get_ref()
+                            .and_then(|e| e.downcast_ref::<HeaderEof>())
+                            .map(|e| e.0.as_slice())
+                            .unwrap_or(&[]);
+                        if write_plain_stdout_exact(&mut stdout, &[&line1, b"\n", partial]).is_err()
+                        {
                             response_result = -1;
                         }
                     }
@@ -536,10 +560,35 @@ fn relay_response(
                     );
                     response_result = -1;
                 }
-                Ok(line2) => match parse_body_mode_bytes(&line2) {
+                Ok(line2) => match parse_body_mode_bytes(&line2)
+                    .filter(|n| !dav || n.to_string().as_bytes() == line2.as_slice())
+                {
                     Some(v) => {
                         body_mode = v;
-                        if let Err(werr) = write_response_header_file(hf, &line1, &line2) {
+                        let header = if dav {
+                            let code = std::str::from_utf8(&line1).unwrap_or("");
+                            let len = std::str::from_utf8(&line2).unwrap_or("");
+                            match speedbackup_native_rs::handoff::status(code, len, false) {
+                                Some((http, size)) => match receipt {
+                                    Some(slot) => {
+                                        *slot = Some((http.into(), size.into()));
+                                        Ok(())
+                                    }
+                                    None => write_response_header_file(
+                                        hf,
+                                        http.as_bytes(),
+                                        size.as_bytes(),
+                                    ),
+                                },
+                                None => Err(io::Error::new(
+                                    ErrorKind::InvalidData,
+                                    "invalid WebDAV status",
+                                )),
+                            }
+                        } else {
+                            write_response_header_file(hf, &line1, &line2)
+                        };
+                        if let Err(werr) = header {
                             eprintln!(
                                 "unixsock: cannot write header file {}: {}",
                                 hf,
@@ -602,8 +651,12 @@ fn relay_response(
     }
 
     if let Err(e) = stdout.flush() {
-        if e.kind() == ErrorKind::BrokenPipe { consumer_closed = true; }
-        else { eprintln!("unixsock: response flush failed: {}", describe_err(&e)); response_result = -1; }
+        if e.kind() == ErrorKind::BrokenPipe {
+            consumer_closed = true;
+        } else {
+            eprintln!("unixsock: response flush failed: {}", describe_err(&e));
+            response_result = -1;
+        }
     }
     drop(reader);
     (response_result, consumer_closed)
@@ -721,7 +774,7 @@ fn finish_root_request(conn: Conn, header_file: String) -> i32 {
             return 4;
         }
     }
-    let (response_result, _) = relay_response(conn, Some(header_file), false);
+    let (response_result, _) = relay_response(conn, Some(header_file), false, false, None, None);
     if response_result == 0 {
         0
     } else {
@@ -732,11 +785,34 @@ fn finish_root_request(conn: Conn, header_file: String) -> i32 {
 /// C relay_connection() parity: SIGPIPE ignored, a real fork() writer child,
 /// parent-only response handling, close-before-waitpid, and the same rc tree.
 fn relay_connection(
+    conn: Conn,
+    header_file: Option<String>,
+    allow_plain_response: bool,
+    request_prefix: Option<&[u8]>,
+    copy_stdin: bool,
+    dav: bool,
+) -> i32 {
+    relay_with_receipt(
+        conn,
+        header_file,
+        allow_plain_response,
+        request_prefix,
+        copy_stdin,
+        dav,
+        None,
+        None,
+    )
+}
+
+fn relay_with_receipt(
     mut conn: Conn,
     header_file: Option<String>,
     allow_plain_response: bool,
     request_prefix: Option<&[u8]>,
     copy_stdin: bool,
+    dav: bool,
+    receipt: Option<&mut Option<(String, String)>>,
+    sink: Option<&mut dyn Write>,
 ) -> i32 {
     unsafe {
         signal(SIGPIPE, SIG_IGN);
@@ -758,9 +834,17 @@ fn relay_connection(
         // Prefix must be written in the writer child: an early daemon reply
         // must still be consumed concurrently, exactly like the generic relay.
         let mut result = if let Some(prefix) = request_prefix {
-            if conn.write_all(prefix).is_ok() { 0 } else { -1 }
-        } else { 0 };
-        if result == 0 && copy_stdin { result = copy_request_to_socket(&mut conn); }
+            if conn.write_all(prefix).is_ok() {
+                0
+            } else {
+                -1
+            }
+        } else {
+            0
+        };
+        if result == 0 && copy_stdin {
+            result = copy_request_to_socket(&mut conn);
+        }
         if let Err(e) = conn.shutdown(Shutdown::Write) {
             let er = e.raw_os_error().unwrap_or(0);
             if er != 107 && er != 32 {
@@ -772,8 +856,12 @@ fn relay_connection(
     }
 
     let (response_result, consumer_closed) =
-        relay_response(conn, header_file, allow_plain_response);
-    if response_result != 0 || consumer_closed { unsafe { kill(writer_pid, 9); } }
+        relay_response(conn, header_file, allow_plain_response, dav, receipt, sink);
+    if response_result != 0 || consumer_closed {
+        unsafe {
+            kill(writer_pid, 9);
+        }
+    }
     let mut writer_status = 0i32;
     loop {
         let wr = unsafe { waitpid(writer_pid, &mut writer_status, 0) };
@@ -816,47 +904,84 @@ fn dav_precheck(path: &str) -> i32 {
     let timing_start = std::time::Instant::now();
     let mut stamps = [0u128; 4];
     let result = (|| -> Result<(u16, bool), i32> {
-        let mut request=Vec::new();
-        io::stdin().take(65537).read_to_end(&mut request).map_err(|_|2)?;
-        if request.len()>65536 { return Err(2); }
-        let text=std::str::from_utf8(&request).map_err(|_|2)?;
-        let lines:Vec<&str>=text.split('\n').collect();
-        if lines.len()!=7 || lines[0]!="statrel" || lines[5]!="0" || lines[6]!=""
-            || lines.iter().any(|s|s.contains('\r') || s.contains('\0'))
-            || lines[4].contains('\t') { return Err(2); }
+        let mut request = Vec::new();
+        io::stdin()
+            .take(65537)
+            .read_to_end(&mut request)
+            .map_err(|_| 2)?;
+        if request.len() > 65536 {
+            return Err(2);
+        }
+        let text = std::str::from_utf8(&request).map_err(|_| 2)?;
+        let lines: Vec<&str> = text.split('\n').collect();
+        if lines.len() != 7
+            || lines[0] != "statrel"
+            || lines[5] != "0"
+            || lines[6] != ""
+            || lines.iter().any(|s| s.contains('\r') || s.contains('\0'))
+            || lines[4].contains('\t')
+        {
+            return Err(2);
+        }
         stamps[0] = timing_start.elapsed().as_micros();
-        let mut conn=connect_unix_socket(path).map_err(|_|3)?;
+        let mut conn = connect_unix_socket(path).map_err(|_| 3)?;
         stamps[1] = timing_start.elapsed().as_micros();
         // Preserve relay-unix timing: Dex owns HTTP deadlines and cancellation.
         // A separate shorter deadline here could kill a still-valid remote stat.
-        conn.write_all(&request).map_err(|_|5)?;
-        conn.shutdown(Shutdown::Write).map_err(|_|5)?;
+        conn.write_all(&request).map_err(|_| 5)?;
+        conn.shutdown(Shutdown::Write).map_err(|_| 5)?;
         stamps[2] = timing_start.elapsed().as_micros();
-        let mut r=BufReader::new(conn);
-        let header=read_header_line(&mut r).map_err(|_|5)?;
+        let mut r = BufReader::new(conn);
+        let header = read_header_line(&mut r).map_err(|_| 5)?;
         stamps[3] = timing_start.elapsed().as_micros();
-        let header=std::str::from_utf8(&header).map_err(|_|5)?;
-        let code=header.strip_prefix("HTTP ").ok_or(5)?.parse::<u16>().map_err(|_|5)?;
-        if code>599 { return Err(5); }
-        let size=read_header_line(&mut r).map_err(|_|5)?;
-        let size=parse_body_mode_bytes(&size).filter(|n| (0..=65536).contains(n)).ok_or(5)? as usize;
-        let mut body=vec![0;size];r.read_exact(&mut body).map_err(|_|5)?;
-        let mut extra=[0u8;1];if r.read(&mut extra).map_err(|_|5)?!=0 {return Err(5);}
-        let body=std::str::from_utf8(&body).map_err(|_|5)?;
-        let row=body.trim_end_matches('\n');
-        let fields:Vec<&str>=row.split('\t').collect();
-        let valid=fields.len()>=3 && !fields[0].is_empty() && fields[2]=="F"
-            && !row.contains('\n') && !row.contains('\r')
-            && fields[1].parse::<u64>().is_ok_and(|n|n>0);
-        Ok((code,valid))
+        let header = std::str::from_utf8(&header).map_err(|_| 5)?;
+        let code = header
+            .strip_prefix("HTTP ")
+            .ok_or(5)?
+            .parse::<u16>()
+            .map_err(|_| 5)?;
+        if code > 599 {
+            return Err(5);
+        }
+        let size = read_header_line(&mut r).map_err(|_| 5)?;
+        let size = parse_body_mode_bytes(&size)
+            .filter(|n| (0..=65536).contains(n))
+            .ok_or(5)? as usize;
+        let mut body = vec![0; size];
+        r.read_exact(&mut body).map_err(|_| 5)?;
+        let mut extra = [0u8; 1];
+        if r.read(&mut extra).map_err(|_| 5)? != 0 {
+            return Err(5);
+        }
+        let body = std::str::from_utf8(&body).map_err(|_| 5)?;
+        let row = body.trim_end_matches('\n');
+        let fields: Vec<&str> = row.split('\t').collect();
+        let valid = fields.len() >= 3
+            && !fields[0].is_empty()
+            && fields[2] == "F"
+            && !row.contains('\n')
+            && !row.contains('\r')
+            && fields[1].parse::<u64>().is_ok_and(|n| n > 0);
+        Ok((code, valid))
     })();
     println!("DAV_PRECHECK_TIMING inputUs={} connectUs={} writeUs={} responseWaitUs={} parseUs={} totalUs={} complete={}",
         stamps[0], stamps[1].saturating_sub(stamps[0]), stamps[2].saturating_sub(stamps[1]),
         stamps[3].saturating_sub(stamps[2]), timing_start.elapsed().as_micros().saturating_sub(stamps[3]),
         timing_start.elapsed().as_micros(), result.is_ok());
     match result {
-        Ok((http,file))=>{let ok=(200..300).contains(&http)&&file;println!("DAV_PRECHECK http={http} file={file} ok={ok}");if ok {0}else{1}},
-        Err(rc)=>{eprintln!("DAV_PRECHECK transport_or_protocol_rc={rc}");rc}
+        Ok((http, file)) => {
+            let ok = (200..300).contains(&http) && file;
+            println!("DAV_PRECHECK http={http} file={file} ok={ok}");
+            if ok {
+                0
+            } else {
+                1
+            }
+        }
+        Err(rc) => {
+            eprintln!("DAV_PRECHECK transport_or_protocol_rc={rc}");
+            rc
+        }
     }
 }
 
@@ -868,54 +993,429 @@ struct DeadlineReader {
 }
 impl Read for DeadlineReader {
     fn read(&mut self, out: &mut [u8]) -> io::Result<usize> {
-        let left = self.deadline.saturating_duration_since(std::time::Instant::now());
-        if left.is_zero() { return Err(io::ErrorKind::TimedOut.into()); }
+        let left = self
+            .deadline
+            .saturating_duration_since(std::time::Instant::now());
+        if left.is_zero() {
+            return Err(io::ErrorKind::TimedOut.into());
+        }
         self.conn.set_read_timeout(Some(left))?;
         self.conn.read(out)
     }
 }
 
-fn verification_reply(conn: UnixStream, deadline: std::time::Instant) -> Result<(i32, Vec<u8>), i32> {
+fn bounded_root_reply(
+    conn: UnixStream,
+    deadline: std::time::Instant,
+    accept: fn(i32, &str) -> bool,
+    body_limit: i64,
+) -> Result<(i32, Vec<u8>), i32> {
     let mut reader = BufReader::new(DeadlineReader { conn, deadline });
     let header = read_header_line(&mut reader).map_err(|_| 74)?;
     let header = std::str::from_utf8(&header).map_err(|_| 74)?;
     let fields: Vec<_> = header.split(' ').collect();
-    if fields.len() != 3 || fields[0] != "RESULT" { return Err(74); }
+    if fields.len() != 3 || fields[0] != "RESULT" {
+        return Err(74);
+    }
     let code: i32 = fields[1].parse().map_err(|_| 74)?;
-    if !matches!((code, fields[2]), (0,"OK") | (2,"BAD_REQUEST" | "ROOT_REQUIRED")
-        | (69,"UNAVAILABLE") | (74,"UNKNOWN") | (75,"BUSY")) { return Err(74); }
+    if !accept(code, fields[2]) {
+        return Err(74);
+    }
     let length = read_header_line(&mut reader).map_err(|_| 74)?;
-    let length = parse_body_mode_bytes(&length).filter(|n| (0..=2048).contains(n)).ok_or(74)? as usize;
+    let length = parse_body_mode_bytes(&length)
+        .filter(|n| (0..=body_limit).contains(n))
+        .ok_or(74)? as usize;
     let mut body = vec![0; length];
     reader.read_exact(&mut body).map_err(|_| 74)?;
     let mut extra = [0u8; 1];
-    if reader.read(&mut extra).map_err(|_| 74)? != 0 { return Err(74); }
+    if reader.read(&mut extra).map_err(|_| 74)? != 0 {
+        return Err(74);
+    }
     Ok((code, body))
 }
 
-fn install_verification(path: &str, args: &[String]) -> i32 {
-    let request = match root_args_request("hiddenapi", "installVerification", args) {
-        Ok(request) if request.len() <= 2200 => request,
-        _ => return 2,
+pub(crate) fn notify(socket: &str, body: &str) -> Result<i32, i32> {
+    let header = root_request_header("notify", "notifyBatch", body.len() as u64, None)?;
+    small_request(socket, &header, body.as_bytes(), |rc, name| {
+        matches!(
+            (rc, name),
+            (0, "OK") | (1..=255, "FAIL" | "BAD_REQUEST" | "INTERNAL_ERROR")
+        )
+    })
+    .map(|(code, _)| code)
+}
+
+pub(crate) fn settings(
+    socket: &str,
+    op: &str,
+    args: &[String],
+    ms: u64,
+) -> Result<(i32, Vec<u8>), i32> {
+    let request = root_args_request("hiddenapi", op, args)?;
+    small_request_until(
+        socket,
+        &request,
+        &[],
+        |code, name| {
+            matches!(
+                (code, name),
+                (0, "OK")
+                    | (2, "BAD_REQUEST" | "ROOT_REQUIRED")
+                    | (69, "NOT_STARTED" | "UNAVAILABLE")
+                    | (74, "UNKNOWN")
+                    | (75, "BUSY")
+            )
+        },
+        std::time::Duration::from_millis(ms),
+    )
+}
+
+fn small_request(
+    socket: &str,
+    header: &[u8],
+    body: &[u8],
+    accept: fn(i32, &str) -> bool,
+) -> Result<(i32, Vec<u8>), i32> {
+    small_request_until(
+        socket,
+        header,
+        body,
+        accept,
+        std::time::Duration::from_secs(10),
+    )
+}
+
+fn small_request_until(
+    socket: &str,
+    header: &[u8],
+    body: &[u8],
+    accept: fn(i32, &str) -> bool,
+    timeout: std::time::Duration,
+) -> Result<(i32, Vec<u8>), i32> {
+    let deadline = std::time::Instant::now() + timeout;
+    let mut conn = connect_unix_socket_timeout(socket, Some(timeout)).map_err(|_| 69)?;
+    for mut bytes in [header, body] {
+        while !bytes.is_empty() {
+            let left = deadline.saturating_duration_since(std::time::Instant::now());
+            if left.is_zero() {
+                return Err(74);
+            }
+            conn.set_write_timeout(Some(left)).map_err(|_| 74)?;
+            match conn.write(bytes) {
+                Ok(0) => return Err(74),
+                Ok(n) => bytes = &bytes[n..],
+                Err(e) if e.kind() == ErrorKind::Interrupted => continue,
+                Err(_) => return Err(74),
+            }
+        }
+    }
+    conn.shutdown(Shutdown::Write).map_err(|_| 74)?;
+    bounded_root_reply(conn, deadline, accept, 65536)
+}
+
+fn checked_foreground(body: &[u8], package: &str) -> Option<bool> {
+    let mut rows = std::str::from_utf8(body).ok()?.lines();
+    let row: serde_json::Value = serde_json::from_str(rows.next()?).ok()?;
+    let summary: serde_json::Value = serde_json::from_str(rows.next()?).ok()?;
+    if rows.next().is_some()
+        || row["recordType"] != "foregroundState"
+        || row["packageName"] != package
+        || summary["recordType"] != "summary"
+        || summary["command"] != "foregroundStateBatch"
+        || summary["total"] != 1
+        || summary["ok"] != 1
+        || summary["failed"] != 0
+        || summary["partial"] != 0
+    {
+        return None;
+    }
+    row["active"].as_bool()
+}
+
+/// One package per backup/restore admission, no list or reply files.
+/// Only a complete matching inactive result permits work when ignore-active is enabled.
+pub(crate) fn foreground(args: &[String]) -> i32 {
+    let [socket, user, package, debug] = args else {
+        return 2;
     };
+    match foreground_state(socket, user, package, debug) {
+        Ok(active) => {
+            if writeln!(io::stdout().lock(), "{active}").is_ok() {
+                0
+            } else {
+                1
+            }
+        }
+        Err(rc) => rc,
+    }
+}
+
+pub(crate) fn foreground_state(
+    socket: &str,
+    user: &str,
+    package: &str,
+    debug: &str,
+) -> Result<bool, i32> {
+    if package.is_empty()
+        || !package
+            .bytes()
+            .all(|v| v.is_ascii_alphanumeric() || matches!(v, b'.' | b'_'))
+    {
+        return Err(2);
+    }
+    let body = format!("{package}\n");
+    let Ok(header) = root_request_header(
+        "appstate",
+        "foregroundStateBatch",
+        body.len() as u64,
+        Some((user, "")),
+    ) else {
+        return Err(2);
+    };
+    match small_request(socket, &header, body.as_bytes(), |code, name| {
+        (code == 0 && name == "OK") || (code > 0 && !name.is_empty())
+    }) {
+        Ok((code, data)) => {
+            let dir = std::path::Path::new(debug);
+            if dir.is_dir() {
+                let _ = crate::speedscan::publish_file::publish_bytes_guarded(
+                    &data,
+                    &dir.join("foreground_state.ndjson"),
+                    Some(0o600),
+                    false,
+                    &mut || Ok(()),
+                );
+            }
+            if code != 0 {
+                return Err(1);
+            }
+            checked_foreground(&data, package).ok_or(1)
+        }
+        Err(_) => Err(125),
+    }
+}
+
+#[test]
+fn foreground_admission_requires_matching_complete_state() {
+    let input = concat!(
+        "{\"recordType\":\"foregroundState\",\"packageName\":\"com.app\",\"active\":false}\n",
+        "{\"recordType\":\"summary\",\"command\":\"foregroundStateBatch\",\"total\":1,\"ok\":1,\"partial\":0,\"failed\":0}\n"
+    );
+    assert_eq!(checked_foreground(input.as_bytes(), "com.app"), Some(false));
+    assert_eq!(checked_foreground(input.as_bytes(), "com.other"), None);
+    assert_eq!(
+        checked_foreground(input.replace("false", "true").as_bytes(), "com.app"),
+        Some(true)
+    );
+    for bad in [
+        input.repeat(2),
+        input.replace("false", "null"),
+        input.replace("\"ok\":1", "\"ok\":0"),
+    ] {
+        assert_eq!(checked_foreground(bad.as_bytes(), "com.app"), None);
+    }
+}
+
+fn root_ping(path: &str) -> Result<(), i32> {
     let timeout = std::time::Duration::from_secs(6);
     let deadline = std::time::Instant::now() + timeout;
-    let mut conn = match connect_unix_socket_timeout(path, Some(timeout)) {
-        Ok(conn) => conn,
-        Err(_) => return 69, // No request submitted.
+    let mut conn = connect_unix_socket_timeout(path, Some(timeout)).map_err(|_| 69)?;
+    conn.set_write_timeout(Some(timeout)).map_err(|_| 74)?;
+    conn.write_all(b"ping\n").map_err(|_| 74)?;
+    conn.shutdown(Shutdown::Write).map_err(|_| 74)?;
+    let (_, body) = bounded_root_reply(conn, deadline, |rc, name| rc == 0 && name == "OK", 5)?;
+    if body != b"PONG\n" {
+        return Err(74);
+    }
+    Ok(())
+}
+
+fn verification_reply(
+    conn: UnixStream,
+    deadline: std::time::Instant,
+) -> Result<(i32, Vec<u8>), i32> {
+    bounded_root_reply(
+        conn,
+        deadline,
+        |code, name| {
+            matches!(
+                (code, name),
+                (0, "OK")
+                    | (2, "BAD_REQUEST" | "ROOT_REQUIRED")
+                    | (69, "UNAVAILABLE")
+                    | (74, "UNKNOWN")
+                    | (75, "BUSY")
+            )
+        },
+        2048,
+    )
+}
+
+fn bounded_root_request(
+    path: &str,
+    command: &str,
+    args: &[String],
+    reply: fn(UnixStream, std::time::Instant) -> Result<(i32, Vec<u8>), i32>,
+) -> Result<(i32, Vec<u8>), i32> {
+    bounded_root_until(
+        path,
+        command,
+        args,
+        reply,
+        std::time::Instant::now() + std::time::Duration::from_secs(6),
+    )
+}
+fn bounded_root_until(
+    path: &str,
+    command: &str,
+    args: &[String],
+    reply: fn(UnixStream, std::time::Instant) -> Result<(i32, Vec<u8>), i32>,
+    deadline: std::time::Instant,
+) -> Result<(i32, Vec<u8>), i32> {
+    let request = root_args_request("hiddenapi", command, args)?;
+    if request.len() > 2200 {
+        return Err(2);
+    }
+    let remaining = || {
+        deadline
+            .checked_duration_since(std::time::Instant::now())
+            .filter(|d| !d.is_zero())
+            .ok_or(74)
     };
-    unsafe { signal(SIGPIPE, SIG_IGN); }
-    if conn.write_all(&request).is_err() || conn.shutdown(Shutdown::Write).is_err() { return 74; }
-    match verification_reply(conn, deadline) {
+    let mut conn = connect_unix_socket_timeout(path, Some(remaining()?)).map_err(|_| 69)?;
+    conn.set_write_timeout(Some(remaining()?)).map_err(|_| 74)?;
+    unsafe {
+        signal(SIGPIPE, SIG_IGN);
+    }
+    conn.write_all(&request).map_err(|_| 74)?;
+    conn.shutdown(Shutdown::Write).map_err(|_| 74)?;
+    reply(conn, deadline)
+}
+
+pub(crate) fn verification_session(socket: &str, args: &[String]) -> i32 {
+    install_verification::run(install_verification_transport, socket, args)
+}
+
+fn install_verification_transport(socket: &str, args: &[String]) -> (i32, String) {
+    match bounded_root_request(socket, "installVerification", args, verification_reply) {
+        Ok((code, b)) => (
+            code,
+            String::from_utf8_lossy(&b)
+                .trim_end_matches(['\r', '\n'])
+                .to_owned(),
+        ),
+        Err(code) => (code, String::new()),
+    }
+}
+
+// A successful guard query needs a complete status frame and exactly one
+// session receipt. A failed daemon or partial response must block publication.
+fn guard_integrity_reply(
+    conn: UnixStream,
+    deadline: std::time::Instant,
+) -> Result<(i32, Vec<u8>), i32> {
+    let (code, body) = bounded_root_reply(
+        conn,
+        deadline,
+        |code, name| matches!((code, name), (0, "OK") | (74, "FAIL")),
+        2048,
+    )?;
+    if code == 74 && body == b"CGROUP_INTEGRITY_FAILED\n" {
+        return Ok((code, body));
+    }
+    let session = body
+        .strip_prefix(b"CGROUP_INTEGRITY_OK session=")
+        .and_then(|value| value.strip_suffix(b"\n"))
+        .ok_or(74)?;
+    if code != 0
+        || session.is_empty()
+        || !session
+            .iter()
+            .all(|byte| byte.is_ascii_alphanumeric() || *byte == b'-')
+    {
+        return Err(74);
+    }
+    Ok((code, body))
+}
+
+#[path = "../guard/guard_pin.rs"]
+pub(crate) mod guard_pin;
+
+fn guard_integrity(path: &str) -> i32 {
+    match bounded_root_request(path, "cgroupFreezeIntegrity", &[], guard_integrity_reply) {
         Ok((code, body)) => {
-            if io::stdout().write_all(&body).is_err() { return 74; }
+            if io::stdout().write_all(&body).is_err() {
+                return 74;
+            }
             code
         }
         Err(code) => code,
     }
 }
 
+fn install_facts_reply(
+    conn: UnixStream,
+    deadline: std::time::Instant,
+) -> Result<(i32, Vec<u8>), i32> {
+    bounded_root_reply(
+        conn,
+        deadline,
+        |code, name| matches!((code, name), (0, "OK") | (1, "FAIL")),
+        32 * 1024,
+    )
+}
+
+pub(crate) fn fetch_install_facts(path: &str, args: &[String]) -> Result<(i32, Vec<u8>), i32> {
+    bounded_root_request(path, "restoreInstallFacts", args, install_facts_reply)
+}
+
+fn install_facts(path: &str, args: &[String]) -> i32 {
+    if args.len() != 6
+        || args
+            .iter()
+            .any(|arg| arg.is_empty() || arg.contains(['\r', '\n', '\0']))
+    {
+        return 2;
+    }
+    match fetch_install_facts(path, args) {
+        Ok((rc, body)) => {
+            if io::stdout().write_all(&body).is_err() {
+                125
+            } else {
+                rc
+            }
+        }
+        Err(2) => 2,
+        Err(_) => 125, // Read-only transport error, caller owns retry.
+    }
+}
+
+#[path = "../android/root_daemon_client.rs"]
+pub(crate) mod root_daemon_client;
+#[path = "../remote/webdav_lifecycle.rs"]
+mod webdav_lifecycle;
+pub(crate) use webdav_lifecycle::{managed as dav_managed, reason as dav_error, supervise_root};
+
+#[path = "../remote/webdav_request.rs"]
+mod webdav_request;
+
 pub(crate) fn run() {
+    if crate::multicall::args_os()
+        .nth(1)
+        .is_some_and(|op| op == "webdav-managed")
+    {
+        std::process::exit(webdav_lifecycle::managed(
+            &crate::multicall::args_os().skip(2).collect::<Vec<_>>(),
+        ));
+    }
+    if crate::multicall::args_os()
+        .nth(1)
+        .is_some_and(|op| op == "webdav-call")
+    {
+        std::process::exit(webdav_request::run(
+            &crate::multicall::args_os().skip(2).collect::<Vec<_>>(),
+        ));
+    }
     let args: Vec<String> = match crate::multicall::args_os()
         .map(|s| s.into_string())
         .collect()
@@ -939,22 +1439,73 @@ pub(crate) fn run() {
         std::process::exit(2);
     }
 
-    let rc = if args[1] == "install-verification-unix" && args.len() >= 4 {
-        install_verification(&args[2], &args[3..])
-    } else if args[1] == "webdav-env-unix" {
+    let rc = if matches!(
+        args[1].as_str(),
+        "guard-control"
+            | "root-exchange"
+            | "root-ensure"
+            | "root-prewarm"
+            | "root-worker"
+            | "root-retire"
+            | "root-ready"
+    ) {
+        root_daemon_client::run(&args[1], &args[2..])
+    } else if args[1] == "install-verification-session" && args.len() >= 5 {
+        install_verification::run(install_verification_transport, &args[2], &args[3..])
+    } else if args[1] == "restore-install-facts-unix" && args.len() >= 4 {
+        install_facts(&args[2], &args[3..])
+    } else if args[1] == "guard-integrity-unix" && args.len() == 4 {
+        guard_pin::run(&args[2], &args[3])
+    } else if args[1] == "guard-integrity-unix" && args.len() == 3 {
+        guard_integrity(&args[2])
+    } else if args[1] == "root-batch-unix" && args.len() == 18 {
+        let text = std::env::var("SPEEDBACKUP_BATCH_TEXT").unwrap_or_default();
+        let Some(batch) = speedbackup_native_rs::handoff::batch(&args[4..], &text) else {
+            std::process::exit(2)
+        };
+        let Ok(header) = root_request_header("notify", "notifyBatch", batch.len() as u64, None)
+        else {
+            std::process::exit(2)
+        };
+        match connect_unix_socket(&args[2]) {
+            Ok(conn) => {
+                root_request_connection(conn, &[&header, batch.as_bytes()], args[3].clone())
+            }
+            Err(_) => 3,
+        }
+    } else if args[1] == "dex-watch" {
+        webdav_lifecycle::supervisor(&args[2..])
+    } else if args[1] == "webdav-pipe-unix" && args.len() == 4 {
+        match connect_unix_socket(&args[2]) {
+            Ok(conn) => relay_connection(conn, Some(args[3].clone()), false, None, true, true),
+            Err(_) => 3,
+        }
+    } else if matches!(args[1].as_str(), "webdav-env-unix" | "webdav-status-unix") {
         let at = 3;
         // Header bytes never enter argv or logs, and may be non-UTF-8 just as
         // the old Shell pipe permitted. environ is restricted to the owner.
         let prefix = std::env::var_os("SPEEDBACKUP_DAV_REQUEST").map(|s| s.into_vec());
         std::env::remove_var("SPEEDBACKUP_DAV_REQUEST");
-        if args.len() != at + 2 || !matches!(args.last().map(String::as_str), Some("0" | "-1")) || prefix.is_none() {
+        if args.len() != at + 2
+            || !matches!(args.last().map(String::as_str), Some("0" | "-1"))
+            || prefix.is_none()
+        {
             2
         } else {
             let conn = connect_unix_socket(&args[2]);
             match conn {
-                Ok(conn) => relay_connection(conn, Some(args[at].clone()), false,
-                    prefix.as_deref(), args[at+1] == "-1"),
-                Err(e) => { eprintln!("unixsock: connect failed: {}", c_strerror(&e)); 3 }
+                Ok(conn) => relay_connection(
+                    conn,
+                    Some(args[at].clone()),
+                    false,
+                    prefix.as_deref(),
+                    args[at + 1] == "-1",
+                    args[1] == "webdav-status-unix",
+                ),
+                Err(e) => {
+                    eprintln!("unixsock: connect failed: {}", c_strerror(&e));
+                    3
+                }
             }
         }
     } else if args[1] == "root-file-unix" {
@@ -978,9 +1529,7 @@ pub(crate) fn run() {
                     rc
                 }
                 Ok((body, header)) => match connect_unix_socket(&args[2]) {
-                    Ok(s) => {
-                        root_request_connection(s, &[&header, &body], args[5].clone())
-                    }
+                    Ok(s) => root_request_connection(s, &[&header, &body], args[5].clone()),
                     Err(e) => {
                         eprintln!("unixsock: connect failed: {}", c_strerror(&e));
                         3
@@ -988,6 +1537,8 @@ pub(crate) fn run() {
                 },
             }
         }
+    } else if args[1] == "root-ping" && args.len() == 3 {
+        root_ping(&args[2]).err().unwrap_or(0)
     } else if args[1] == "root-args-unix" {
         if args.len() < 6 || args[5].is_empty() {
             usage();
@@ -1013,19 +1564,18 @@ pub(crate) fn run() {
                 rc
             }
             Ok((hf, allow)) => match connect_unix_socket(&args[2]) {
-                Ok(s) => relay_connection(s, hf, allow, None, true),
+                Ok(s) => relay_connection(s, hf, allow, None, true, false),
                 Err(e) => {
                     eprintln!("unixsock: connect failed: {}", c_strerror(&e));
                     3
                 }
             },
         }
-
     } else {
         usage();
         2
     };
-    std::process::exit(rc);
+    std::process::exit(crate::output_status(rc));
 }
 
 #[cfg(test)]
@@ -1035,6 +1585,41 @@ mod root_args_tests {
     use std::process::{Command, Stdio};
     use std::sync::atomic::{AtomicUsize, Ordering};
     static SEQ: AtomicUsize = AtomicUsize::new(0);
+    #[test]
+    fn notify_batch_wire_and_result() -> io::Result<()> {
+        let root = std::env::var("SPEEDBACKUP_TEST_DIR")
+            .unwrap_or_else(|_| std::env::temp_dir().display().to_string());
+        let body = "EVENT|PROGRESS\nTEXT|fixture\nEND\n";
+        for (reply, expected) in [
+            ("RESULT 0 OK\n3\nok\n", Ok(0)),
+            ("RESULT 7 FAIL\n0\n", Ok(7)),
+            ("RESULT 0 FAIL\n0\n", Err(74)),
+            ("RESULT 0 OK\n2\nx", Err(74)),
+        ] {
+            let id = SEQ.fetch_add(1, Ordering::Relaxed);
+            let path = format!("{root}/notify_{}_{id}", std::process::id());
+            let server = UnixListener::bind(&path)?;
+            let worker = std::thread::spawn(move || -> io::Result<Vec<u8>> {
+                let (mut stream, _) = server.accept()?;
+                let mut data = Vec::new();
+                stream.read_to_end(&mut data)?;
+                stream.write_all(reply.as_bytes())?;
+                Ok(data)
+            });
+            let result = notify(&path, body);
+            std::fs::remove_file(&path)?;
+            assert_eq!(result, expected);
+            let request = worker
+                .join()
+                .map_err(|_| io::Error::other("notify fixture"))??;
+            assert_eq!(
+                request,
+                format!("notify\nnotifyBatch\n1\n{}\n{body}", body.len()).as_bytes()
+            );
+        }
+        Ok(())
+    }
+
     #[test]
     fn verification_receipt_requires_complete_bounded_result() {
         for (bytes, expected) in [
@@ -1051,8 +1636,54 @@ mod root_args_tests {
             let (client, mut server) = UnixStream::pair().unwrap();
             server.write_all(bytes).unwrap();
             drop(server);
-            assert_eq!(verification_reply(client, std::time::Instant::now() + std::time::Duration::from_secs(1)), expected);
+            assert_eq!(
+                verification_reply(
+                    client,
+                    std::time::Instant::now() + std::time::Duration::from_secs(1)
+                ),
+                expected
+            );
         }
+    }
+
+    #[test]
+    fn guard_integrity_rejects_partial_and_mismatched_receipts() {
+        for (header, body, expected) in [
+            (
+                "RESULT 0 OK",
+                "CGROUP_INTEGRITY_OK session=9abd-4fad\n",
+                Ok(0),
+            ),
+            ("RESULT 74 FAIL", "CGROUP_INTEGRITY_FAILED\n", Ok(74)),
+            ("RESULT 0 OK", "CGROUP_INTEGRITY_FAILED\n", Err(74)),
+            ("RESULT 0 OK", "CGROUP_INTEGRITY_OK session=\n", Err(74)),
+            (
+                "RESULT 0 OK",
+                "CGROUP_INTEGRITY_OK session=9abd\nextra\n",
+                Err(74),
+            ),
+            (
+                "RESULT 74 FAIL",
+                "CGROUP_INTEGRITY_OK session=9abd\n",
+                Err(74),
+            ),
+        ] {
+            let (client, mut server) = UnixStream::pair().unwrap();
+            write!(server, "{header}\n{}\n{body}", body.len()).unwrap();
+            drop(server);
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(1);
+            assert_eq!(
+                guard_integrity_reply(client, deadline).map(|(rc, _)| rc),
+                expected
+            );
+        }
+        let (client, mut server) = UnixStream::pair().unwrap();
+        server
+            .write_all(b"RESULT 0 OK\n1024\nCGROUP_INTEGRITY_OK session=9abd\n")
+            .unwrap();
+        drop(server);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(1);
+        assert_eq!(guard_integrity_reply(client, deadline), Err(74));
     }
 
     #[test]
@@ -1060,12 +1691,17 @@ mod root_args_tests {
         let (client, mut server) = UnixStream::pair().unwrap();
         let writer = std::thread::spawn(move || {
             for byte in b"RESULT 0 OK\n0\n" {
-                if server.write_all(&[*byte]).is_err() { break; }
+                if server.write_all(&[*byte]).is_err() {
+                    break;
+                }
                 std::thread::sleep(std::time::Duration::from_millis(15));
             }
         });
         let start = std::time::Instant::now();
-        assert_eq!(verification_reply(client, start + std::time::Duration::from_millis(60)), Err(74));
+        assert_eq!(
+            verification_reply(client, start + std::time::Duration::from_millis(60)),
+            Err(74)
+        );
         assert!(start.elapsed() < std::time::Duration::from_millis(500));
         writer.join().unwrap();
     }
@@ -1298,7 +1934,6 @@ mod root_args_tests {
         }
     }
 
-
     #[test]
     fn large_binary_file_and_appstate_frame() {
         let binary = match std::env::var("SPEEDBACKUP_TEST_NATIVE") {
@@ -1360,7 +1995,6 @@ mod root_args_tests {
         }
     }
 
-
     // End-to-end: run both CLI paths against the same fragmented fake daemon.
     // The environment is set only by the isolated Android test runner.
     #[test]
@@ -1420,10 +2054,21 @@ mod root_args_tests {
                 command.arg("unixsock");
                 let body_path = format!("{}/b_{}_{}", root, std::process::id(), seq);
                 if route == "webdav" || route == "webdav-stream" {
-                    let split = if route == "webdav-stream" { 7 } else { request.len() };
-                    command.args(["webdav-env-unix", &socket, &header,
-                        if route == "webdav-stream" { "-1" } else { "0" }]);
-                    command.env("SPEEDBACKUP_DAV_REQUEST", std::ffi::OsString::from_vec(request[..split].to_vec()));
+                    let split = if route == "webdav-stream" {
+                        7
+                    } else {
+                        request.len()
+                    };
+                    command.args([
+                        "webdav-env-unix",
+                        &socket,
+                        &header,
+                        if route == "webdav-stream" { "-1" } else { "0" },
+                    ]);
+                    command.env(
+                        "SPEEDBACKUP_DAV_REQUEST",
+                        std::ffi::OsString::from_vec(request[..split].to_vec()),
+                    );
                 } else if route == "args" {
                     command
                         .args(["root-args-unix", &socket, "hiddenapi", "probe", &header])
@@ -1491,3 +2136,70 @@ mod root_args_tests {
         assert_eq!(output.status.code(), Some(3));
     }
 }
+
+// Isolate the legacy lease module's text interface, without changing stdout
+// or stderr for concurrent jobs. Its per-RPC deadline remains in bounded_root_request.
+#[derive(Default)]
+struct LeaseOutput {
+    body: String,
+    diagnostic: String,
+}
+thread_local! {static LEASE_OUTPUT:std::cell::RefCell<Option<LeaseOutput>>=const{std::cell::RefCell::new(None)};}
+fn lease_line(error: bool, text: std::fmt::Arguments<'_>) {
+    use std::fmt::Write as _;
+    LEASE_OUTPUT.with_borrow_mut(|slot| {
+        if let Some(output) = slot {
+            let dest = if error {
+                &mut output.diagnostic
+            } else {
+                &mut output.body
+            };
+            let _ = writeln!(dest, "{text}");
+        } else if error {
+            eprintln!("{text}")
+        } else {
+            println!("{text}")
+        }
+    });
+}
+fn with_lease_output(call: impl FnOnce() -> i32) -> io::Result<(i32, String, String)> {
+    if LEASE_OUTPUT.with_borrow(Option::is_some) {
+        return Err(ErrorKind::WouldBlock.into());
+    }
+    struct Reset;
+    impl Drop for Reset {
+        fn drop(&mut self) {
+            LEASE_OUTPUT.take();
+        }
+    }
+    let _reset = Reset;
+    LEASE_OUTPUT.set(Some(LeaseOutput::default()));
+    let rc = call();
+    let output = LEASE_OUTPUT.take().ok_or(ErrorKind::InvalidData)?;
+    Ok((rc, output.body, output.diagnostic))
+}
+pub(crate) fn verification_reply_in_process(
+    socket: &str,
+    args: &[&str],
+) -> io::Result<(i32, String, String)> {
+    let args: Vec<_> = args.iter().map(|a| a.to_string()).collect();
+    with_lease_output(|| verification_session(socket, &args))
+}
+#[test]
+fn lease_capture_is_local_and_rejects_nested_calls() -> io::Result<()> {
+    let (rc, body, err) = with_lease_output(|| {
+        lease_line(false, format_args!("plan"));
+        lease_line(true, format_args!("busy"));
+        assert!(with_lease_output(|| 0).is_err());
+        10
+    })?;
+    assert_eq!((rc, body.as_str(), err.as_str()), (10, "plan\n", "busy\n"));
+    assert!(with_lease_output(|| 0)?.1.is_empty());
+    Ok(())
+}
+// Only the following module inherits these two macros.
+macro_rules! println { ($($arg:tt)*) => { $crate::unixsock::lease_line(false,format_args!($($arg)*)) }; }
+macro_rules! eprintln { ($($arg:tt)*) => { $crate::unixsock::lease_line(true,format_args!($($arg)*)) }; }
+#[rustfmt::skip]
+#[path = "../guard/install_verification.rs"]
+mod install_verification;

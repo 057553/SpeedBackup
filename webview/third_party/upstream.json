@@ -15,7 +15,8 @@
     "window_inverse_scope": {
       "commit": "65ab177e90e5c1d8c62e70cf7755841982da65f6",
       "source": "https://raw.githubusercontent.com/Kyant0/AndroidLiquidGlass/65ab177e90e5c1d8c62e70cf7755841982da65f6/backdrop/src/commonMain/kotlin/com/kyant/backdrop/internal/InverseLayerScope.kt"
-    }
+    },
+    "checked_head": "28df770f7a7b4e5aec58b3a27e4e242c72739625"
   },
   "Tweak-Alpha": {
     "repository": "https://github.com/lumkit/Tweak-Alpha",
@@ -26,19 +27,17 @@
   },
   "Miuix": {
     "repository": "https://github.com/compose-miuix-ui/miuix",
-    "commit": "d15a2e270566cab3c5348e2439f9404f3a00681a",
-    "version": "0.9.5-d15a2e2-sb2-SNAPSHOT",
+    "commit": "25f832fc0c85b7f3cb6b4a87a7201c513566c40d",
+    "version": "0.9.5-25f832f-sb3-SNAPSHOT",
     "patch": "patches/miuix-deferred-predictive-back.patch",
-    "tests": "miuix-ui:desktopTest and miuix-nav:desktopTest passed",
+    "tests": "Android compilation",
     "adaptations": [
-      "Retain deferred predictive-back patch",
-      "Count final coalesced pointer displacement before takeover release",
-      "Accept per-theme touch snap animation and native vertical overscroll signal",
-      "Both homepage themes use cross-axis pager; retain each theme snap spec and overscroll effect",
-      "Prior slider layout-read fix is included upstream; no duplicate patch applied"
+      "Preserve legacy icons and deferred predictive back",
+      "Pager release patch ported but inactive. The app uses Compose HorizontalPager directly.",
+      "Upstream slider layout fix retained"
     ],
     "gesture_patch": "patches/miuix-pager-release-delta.patch",
-    "ui_version": "0.9.5-d15a2e2-sb2-SNAPSHOT",
+    "ui_version": "0.9.5-25f832f-sb3-SNAPSHOT",
     "legacy_icons_version": "0.9.5-b00169b-sb1-SNAPSHOT",
     "legacy_icon_patch": "patches/miuix-legacy-icon-abi.patch",
     "legacy_basic_icons": {
@@ -48,7 +47,8 @@
         "webview/app/src/main/java/miuixlegacy/ArrowRight.kt",
         "webview/app/src/main/java/miuixlegacy/ArrowUpDown.kt"
       ]
-    }
+    },
+    "gesture_patch_active": false
   },
   "MaterialKolor": {
     "repository": "https://github.com/jordond/MaterialKolor",

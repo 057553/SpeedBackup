@@ -68,10 +68,14 @@ public final class ApkMinimumSdk {
         }
     }
 
+    static int read(String file) throws Exception {
+        return minimumSdk(manifest(file));
+    }
+
     public static void main(String[] args) {
         if (args.length != 1) System.exit(1);
         try {
-            int sdk = minimumSdk(manifest(args[0]));
+            int sdk = read(args[0]);
             if (sdk <= 0) System.exit(1);
             System.out.println(sdk);
         } catch (Exception | LinkageError unsupported) {

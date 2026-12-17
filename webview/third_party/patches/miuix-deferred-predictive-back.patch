@@ -1,8 +1,6 @@
-diff --git a/miuix-nav/src/commonMain/kotlin/top/yukonga/miuix/kmp/nav/core/NavDisplay.kt b/miuix-nav/src/commonMain/kotlin/top/yukonga/miuix/kmp/nav/core/NavDisplay.kt
-index c6f6c28..ba11626 100644
 --- a/miuix-nav/src/commonMain/kotlin/top/yukonga/miuix/kmp/nav/core/NavDisplay.kt
 +++ b/miuix-nav/src/commonMain/kotlin/top/yukonga/miuix/kmp/nav/core/NavDisplay.kt
-@@ -536,7 +536,6 @@ private fun NavDisplayLayout(
+@@ -596,7 +596,6 @@
              // finger lifts vertically); only strong return motion may override an OEM completion.
              val shouldCommit = navBackCompletionDecision(velocity = progressVelocity)
              if (shouldCommit) {
@@ -10,7 +8,7 @@ index c6f6c28..ba11626 100644
                  if (predictiveBackOwnership.generation == session.ownershipLease) {
                      presentation.pendingSettleVelocity = -progressVelocity
                  }
-@@ -545,10 +544,20 @@ private fun NavDisplayLayout(
+@@ -605,10 +604,20 @@
                  // (identical to a programmatic pop) and the velocity-continuous spring when the
                  // gesture left the float mid-flight. The gesture context stays frozen through the
                  // settle and is cleared when the leaving entry unloads.

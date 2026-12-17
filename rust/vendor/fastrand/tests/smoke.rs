@@ -274,6 +274,28 @@ fn with_seed() {
 }
 
 #[test]
+fn with_seed_reference() {
+    // Produced with the reference implementation
+    // https://prng.di.unimi.it/MWC192X.c, setting x, y, and the value r for
+    // the carry to the first three outputs of SplitMix64 seeded with 42, and
+    // c to 1 + (r * (MWC_A2 - 2) >> 64).
+    let expected = [
+        0x6fcf3963c1155f0a,
+        0xbc7618077e112a40,
+        0xa650bfb788e891df,
+        0x2cd35b11be644bb3,
+        0x4558beae5d33ace8,
+        0x755414ae790ea8c9,
+        0x84526abc617687b4,
+        0xcb0aa5ffc94d65b4,
+    ];
+    let mut rng = fastrand::Rng::with_seed(42);
+    for &e in &expected {
+        assert_eq!(rng.u64(..), e);
+    }
+}
+
+#[test]
 fn choose_multiple() {
     let mut a = fastrand::Rng::new();
     let mut elements = (0..20).collect::<Vec<_>>();
@@ -288,6 +310,18 @@ fn choose_multiple() {
     let empty_elements: Vec<i32> = Vec::new();
     let empty_result = a.choose_multiple(empty_elements, 5);
     assert!(empty_result.is_empty());
+}
+
+#[test]
+fn choose_multiple_reentrant() {
+    fastrand::seed(42);
+    let mut rng = fastrand::Rng::with_seed(42);
+    let expected = vec![rng.fork(), rng.fork()];
+    let actual = fastrand::choose_multiple((0..2).map(|_| fastrand::Rng::new()), 2);
+
+    assert_eq!(actual, expected);
+    assert_ne!(actual[0], actual[1]);
+    assert_eq!(fastrand::u64(..), rng.u64(..));
 }
 
 #[test]
@@ -306,6 +340,18 @@ fn choice_empty() {
     let data: Vec<i32> = Vec::new();
     let result = rng.choice(data);
     assert!(result.is_none());
+}
+
+#[test]
+fn choice_reentrant() {
+    fastrand::seed(42);
+    let mut rng = fastrand::Rng::with_seed(42);
+    let index = rng.usize(..10);
+    let expected = (0..10).map(|_| rng.fork()).nth(index);
+    let actual = fastrand::choice((0..10).map(|_| fastrand::Rng::new()));
+
+    assert_eq!(actual, expected);
+    assert_eq!(fastrand::u64(..), rng.u64(..));
 }
 
 #[test]

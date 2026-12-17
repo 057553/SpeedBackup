@@ -48,7 +48,7 @@ def check(root=ROOT):
         details = '\n'.join(f'{kind} x{count}: {key}' for kind, rows in
                             [('NEW/CHANGED', added), ('STALE', removed)]
                             for key, count in sorted(rows.items()))
-        raise ValueError('Copy routes require review; use _generated_file_publish for generated-file overwrite. '
+        raise ValueError('Copy routes require review; use Rust publish_file for generated-file overwrite. '
                          'Do not copy template reasons: describe the concrete destination and why cp semantics are needed.\n' + details)
     print(f'Copy route inventory: {sum(actual.values())} source lines match')
 

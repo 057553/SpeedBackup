@@ -799,12 +799,6 @@
       "detail": "processObserver batch writes per-token persistent safety state; stale cleanup restores wake-block/cgroup safety nets before deleting state"
     },
     {
-      "id": "dex.app_wake_block.persistent_state.v1",
-      "enabled": true,
-      "required": true,
-      "detail": "wake-block writes atomic disk snapshot after original-state capture and each touched AppOps/standby apply"
-    },
-    {
       "id": "dex.app_wake_block.persistent_restore.v1",
       "enabled": true,
       "required": true,
@@ -839,12 +833,6 @@
       "enabled": true,
       "required": true,
       "detail": "TTL cleanup retains stale wake-block state files when restore fails, preserving audit trail and retry ability"
-    },
-    {
-      "id": "dex.app_wake_block.snapshot_unsafe_refuse_apply.v1",
-      "enabled": true,
-      "required": true,
-      "detail": "wake-block refuses to apply AppOps/standby restrictions when the original-state snapshot is unsafe, avoiding unrecoverable residual restrictions"
     },
     {
       "id": "dex.app_wake_block.exempted_restore_alias.v1",
@@ -1069,12 +1057,6 @@
       "detail": "ProcessObserver refreshes the active primary app-scope cgroup token instead of opening/stopping a separate cgroup token while backup/restore payload work is still running"
     },
     {
-      "id": "dex.process_observer.wake_block_stop_defer_to_app_scope.v1",
-      "enabled": true,
-      "required": true,
-      "detail": "processObserver wake-block restore is deferred while a primary backup/restore cgroup app-scope token is still active; the primary cgroup final release restores deferred wake-block package state after THAW_UID"
-    },
-    {
       "id": "dex.cgroup_freezer.daemon_parent_control.v1",
       "enabled": true,
       "required": true,
@@ -1135,12 +1117,6 @@
       "detail": "wake-block persistent restore validates expected user/package with owner/wake token to prevent cross-session token collision mismatch"
     },
     {
-      "id": "dex.app_wake_block.token_epoch.v1",
-      "enabled": true,
-      "required": true,
-      "detail": "wake-block token seed includes process time/pid epoch to reduce token reuse after daemon restart"
-    },
-    {
       "id": "dex.process_observer.token_epoch.v1",
       "enabled": true,
       "required": true,
@@ -1169,12 +1145,6 @@
       "enabled": true,
       "required": true,
       "detail": "single package kill guard with before/after alive-pid verification"
-    },
-    {
-      "id": "dex.app_wake_block.v1",
-      "enabled": true,
-      "required": true,
-      "detail": "short-window force-stop/AppOps/standby-bucket wake block with snapshot+restore token"
     },
     {
       "id": "dex.app_wake_block.restore.v1",
@@ -1673,18 +1643,6 @@
       "enabled": true,
       "required": true,
       "detail": "AppOps/restriction facts are queried in Dex snapshots; shell only consumes facts"
-    },
-    {
-      "id": "dex.process_observer.integrated_wake_block.v1",
-      "enabled": true,
-      "required": true,
-      "detail": "processObserver action suffixes *-appops/*-restricted start wake-block internally and restore on observer stop"
-    },
-    {
-      "id": "dex.process_observer.action_wake_suffix.v1",
-      "enabled": true,
-      "required": true,
-      "detail": "guard-stop-restricted/guard-kill-restricted single-command observer+wake-block syntax"
     },
     {
       "id": "webdav.deep_policy_table.dex.v1",
@@ -2203,7 +2161,6 @@
       "dex.process_observer.taskstack_package_guard.v1",
       "dex.app_wake_block.persistent_restore.v1",
       "dex.app_wake_block.cleanup_restore_failed_retain_state.v1",
-      "dex.app_wake_block.snapshot_unsafe_refuse_apply.v1",
       "dex.daemon.read_exactly.body_limit.v1",
       "dex.uid_net_block.persistent_restore.v1",
       "dex.uid_net_block.cleanup_restore_failed_retain_state.v1",
@@ -2322,7 +2279,6 @@
       "dex.process_observer.taskstack_package_guard.v1",
       "dex.app_wake_block.persistent_restore.v1",
       "dex.app_wake_block.cleanup_restore_failed_retain_state.v1",
-      "dex.app_wake_block.snapshot_unsafe_refuse_apply.v1",
       "dex.daemon.read_exactly.body_limit.v1",
       "dex.uid_net_block.persistent_restore.v1",
       "dex.uid_net_block.cleanup_restore_failed_retain_state.v1",
@@ -2518,7 +2474,6 @@
       "dex.process_observer.batch_stop_summary_tsv.v1",
       "dex.app_wake_block.persistent_restore.v1",
       "dex.app_wake_block.cleanup_restore_failed_retain_state.v1",
-      "dex.app_wake_block.snapshot_unsafe_refuse_apply.v1",
       "dex.uid_net_block.persistent_restore.v1",
       "dex.uid_net_block.cleanup_restore_failed_retain_state.v1",
       "dex.cgroup_freezer.lifecycle.v1",
@@ -2527,7 +2482,6 @@
       "dex.cgroup_freezer.primary_app_scope_package_freeze.v1",
       "dex.cgroup_freezer.primary_app_scope_refresh.v1",
       "dex.process_observer.primary_cgroup_refresh.v1",
-      "dex.process_observer.wake_block_stop_defer_to_app_scope.v1",
       "dex.cgroup_freezer.native_package_kill_live_rescan.v1",
       "dex.cgroup_freezer.native_thaw_uid_emergency.v1",
       "dex.cgroup_freezer.daemon_parent_control.v1",

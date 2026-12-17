@@ -294,8 +294,8 @@ try {
         sha256 = @($sumLines)
     }
     [IO.File]::WriteAllText((Join-Path $OutDir 'BUILD_INFO.json'), ($info | ConvertTo-Json -Depth 4) + "`n", $utf8)
-    $toolsFile = Join-Path (Split-Path -Parent $PSScriptRoot) 'tools.sh'
-    $repositoryTools = Join-Path (Split-Path -Parent $PSScriptRoot) 'tools/tools.sh'
+    $toolsFile = Join-Path (Split-Path -Parent $PSScriptRoot) 'soc.json'
+    $repositoryTools = Join-Path (Split-Path -Parent $PSScriptRoot) 'tools/soc.json'
     if (Test-Path -LiteralPath $repositoryTools -PathType Leaf) { $toolsFile = $repositoryTools }
     if (Test-Path -LiteralPath $toolsFile -PathType Leaf) {
         $runtimeDirectory = Split-Path -Parent $toolsFile

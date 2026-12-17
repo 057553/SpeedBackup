@@ -4,7 +4,7 @@
 
 ## 環境與建置
 
-Windows：PowerShell、Python 3.13、JDK 21+、Android SDK 37.2／Build Tools 37.0.0、NDK r30 `30.0.16248370`、Rust 1.100.0 與 `aarch64-linux-android` target。工具鏈版本見 `ci/toolchain.json` 與 `rust-toolchain.toml`。首次建置仍可能下載 Gradle 與 Android 平台依賴。
+Windows：PowerShell、Python 3.13、JDK 21+、Android SDK 37.2／Build Tools 37.0.0、NDK r30 `30.0.16248370`、Rust 1.100.1 與 `aarch64-linux-android` target。工具鏈版本見 `ci/toolchain.json` 與 `rust-toolchain.toml`。首次建置仍可能下載 Gradle 與 Android 平台依賴。
 
 ```powershell
 ./build.ps1 -JavaHome 'C:/path/to/jdk-21' -SdkRoot 'C:/path/to/Android/Sdk' -Ndk 'C:/path/to/ndk/30.0.16248370'
@@ -12,7 +12,7 @@ Windows：PowerShell、Python 3.13、JDK 21+、Android SDK 37.2／Build Tools 37
 
 若已設定 `JAVA_HOME`、`ANDROID_HOME` 等環境，可直接執行 `./build.ps1`。流程先檢查隨附來源，再編譯 Dex 與 Rust，同步 `tools/` 後打包並簽署 APK。`-Offline` 需預先備妥依賴快取。
 
-發行檔為 `webview/out/SpeedBackup-v<版本>.apk`，內含 `dex/classes.dex`、`rust/out/speednative`、工具與預設配置。busybox、zstd、SMB、tar、find 不在此建置流程，其必要執行檔沿用 `tools/` 內版本，本包不包含這五個工具的來源。
+發行檔為 `webview/out/SpeedBackup-v<版本>.apk`，內含 `dex/classes.dex`、`rust/out/speednative`、工具與預設配置。外置 zstd、smbclient、tar 沿用 `tools/` 的執行檔，未重新編譯。
 
 ## 簽章
 

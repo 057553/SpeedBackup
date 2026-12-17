@@ -14,11 +14,19 @@ internal object WebDavDownload {
                     followRedirects = true, retryOnConnectionFailure = { false },
                     responseConsumer = { code, headers, input ->
                         if (code == 200) {
-                            val encoding = headers["content-encoding"]?.singleOrNull()
+                            val encodings = headers["content-encoding"].orEmpty()
+                        if (encodings.size > 1) throw IOException("WEBDAV_DOWNLOAD_ENCODED")
+                        val encoding = encodings.singleOrNull()
                             if (encoding != null && !encoding.equals("identity", true)) throw IOException("WEBDAV_DOWNLOAD_ENCODED")
-                            FileOutputStream(staging).use { file ->
+                            val length = headers["content-length"]?.singleOrNull()?.toLongOrNull()
+                        val codings = headers["transfer-encoding"].orEmpty().flatMap { it.split(',') }.map { it.trim().lowercase() }
+                        val chunked = codings.lastOrNull() == "chunked"
+                        // Never publish still-transfer-encoded bytes as the original archive.
+                        if (codings.isNotEmpty() && (!chunked || codings.size != 1)) throw IOException("WEBDAV_DOWNLOAD_UNSUPPORTED_TRANSFER_ENCODING")
+                        if (!chunked && (length == null || length < 0)) throw IOException("WEBDAV_DOWNLOAD_UNFRAMED")
+                        FileOutputStream(staging).use { file ->
                                 HttpCore.readResponseBody(headers, input, file)
-                                val expected = headers["content-length"]?.singleOrNull()?.toLongOrNull()
+                                val expected = if (chunked) null else length
                                 if (expected != null && file.channel.position() != expected) throw IOException("WEBDAV_DOWNLOAD_TRUNCATED")
                                 file.fd.sync()
                             }

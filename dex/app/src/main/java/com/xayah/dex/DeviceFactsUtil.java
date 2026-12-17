@@ -61,6 +61,7 @@ final class DeviceFactsUtil {
         StringBuilder b = new StringBuilder(2048);
         b.append('{');
         add(b, "schema", SCHEMA).append(',');
+        add(b, "dexDisplay", DexBuildInfo.VERSION_DISPLAY).append(',');
         add(b, "dexVersion", HiddenApiUtil.VERSION).append(',');
         add(b, "modelDbVersion", DeviceModelDb.DB_VERSION).append(',');
         add(b, "modelDbEntryCount", DeviceModelDb.entryCount()).append(',');

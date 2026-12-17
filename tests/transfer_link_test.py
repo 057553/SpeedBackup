@@ -5,37 +5,20 @@ import pathlib
 import subprocess
 import sys
 
-SOURCE = (pathlib.Path(__file__).resolve().parents[1] / "tools/tools.sh").read_text(encoding="utf8")
-
-
-def function(name):
-    pos = SOURCE.index("\n" + name + "() {") + 1
-    return SOURCE[pos:SOURCE.index("\n}", pos) + 2] + "\n"
-
-
 SCRIPT = r'''
 set -e
-tmp=$(mktemp -d /data/local/tmp/sb-link.XXXXXXXX)
 cd "$tmp"
-trap 'rm -f "$tmp"/webdav_daemon_info.log "$tmp"/remote_smb_write_precheck.log; rmdir "$tmp"' EXIT
 _speed_debug_log_path(){ echo "$tmp/$1"; }
 _speed_debug_log(){ :; }
-_remote_raw_log_path_set(){ _REMOTE_RAW_LOG_PATH="$tmp/$1"; }
-_smb_session_prepare(){ :; }
-_smb_safe_component(){ :; }
-_smb_reject_unsafe_path(){ :; }
-_smb_cmd_common(){ echo 'NT_STATUS_ACCESS_DENIED making remote directory \Backup_zstd_0'; echo 'password=sample-secret'; return 0; }
-remote_type=smb
-SMB_SESSION_BASE=Backup_zstd_0
-_BACKUP_DIRNAME_CACHED=Backup_zstd_0
-TMPDIR="$tmp"
-if remote_smb_write_precheck; then exit 10; fi
+_speedscan_cmd(){ "$tmp/speednative" speedscan "$@"; }
+echoRgb(){ :; }
+if _speedscan_cmd smb-runtime write-check "$tmp" "$tmp" "$tmp/smbclient" smb://fixture/share "" -N "$tmp/conf" "$$" "" "" Backup_zstd_0 "$tmp" "$tmp/remote_smb_write_precheck.log"; then exit 10; fi
 grep -q 'stage=mkdir rc=0 reason=output_match' remote_smb_write_precheck.log
 grep -q NT_STATUS_ACCESS_DENIED remote_smb_write_precheck.log
 if grep -q sample-secret remote_smb_write_precheck.log; then exit 11; fi
-if _smb_output_has_error 'NT_STATUS_OBJECT_NAME_COLLISION making remote directory \Backup_zstd_0'; then exit 12; fi
+_speedscan_cmd smb-runtime classify <<< 'NT_STATUS_OBJECT_NAME_COLLISION making remote directory \Backup_zstd_0' || exit 12
 events(){
-    { cat; echo __complete__; } | _transfer_link_events wlan2 12:34:56:78:90:ab 100 105
+    { cat; echo __complete__; } | _speedscan_cmd transfer-link-events wlan2 12:34:56:78:90:ab 100 105
 }
 e=$(print -r -- '98.1 I hostapd : wlan2: AP-DISABLED
 101.1 I hostapd : wlan20: AP-DISABLED
@@ -46,21 +29,27 @@ e=$(print -r -- '101.1 I hostapd : wlan2: AP-STA-DISCONNECTED 12:34:56:78:90:ab
 103.1 I hostapd : wlan2: AP-DISABLED
 104.1 I hostapd : wlan2: AP-ENABLED' | events)
 [[ "$e" = 'restarted rejoined none_seen' ]] || exit 14
-e=$(print -r -- '101.1 I hostapd : wlan2: AP-DISABLED' | _transfer_link_events wlan2 '' 100 105)
+e=$(print -r -- '101.1 I hostapd : wlan2: AP-DISABLED' | _speedscan_cmd transfer-link-events wlan2 '' 100 105)
 [[ -z "$e" ]] || exit 15
-print -r -- 'WEBDAV_STREAM_BEGIN tag=wdavstream-1 rel=a b.tar target=tmp
-WEBDAV_STREAM_FAIL tag=wdavstream-1 kind=remote_reset tcpFirst=rx_rst rel=a b.tar target=tmp http=0' >webdav_daemon_info.log
-r=$(_webdav_stream_last_fail_summary 'a b.tar')
-[[ "$r" = *tcpFirst=rx_rst* ]] || exit 16
-echo 'WEBDAV_STREAM_BEGIN tag=wdavstream-2 rel=a b.tar target=tmp2' >>webdav_daemon_info.log
-if _webdav_stream_last_fail_summary 'a b.tar'; then exit 17; fi
 echo PASS
 '''
 
 if __name__ == "__main__":
-    body = "".join(function(n) for n in [
-        "_transfer_link_events", "_webdav_stream_last_fail_summary",
-        "_smb_mkdirs_script_append", "_smb_output_has_error", "remote_smb_write_precheck",
-    ]) + SCRIPT
-    subprocess.run(["adb", "-s", sys.argv[1], "shell", "-T", "sh"],
-                   input=body.encode("utf8"), check=True)
+    body = SCRIPT
+    import re
+    import tempfile
+    adb = ["adb", "-s", sys.argv[1]]
+    binary = pathlib.Path(sys.argv[2]) if len(sys.argv) > 2 else pathlib.Path(__file__).resolve().parents[1] / "tools/speednative"
+    tmp = subprocess.check_output(adb + ["shell", "mktemp", "-d", "/data/local/tmp/sb-link.XXXXXXXX"]).decode().strip()
+    if not re.fullmatch(r"/data/local/tmp/sb-link\.[A-Za-z0-9]{8}", tmp):
+        raise RuntimeError("invalid fixture workspace")
+    try:
+        with tempfile.TemporaryDirectory() as local:
+            mock = pathlib.Path(local) / "smbclient"
+            mock.write_bytes(b"#!/system/bin/sh\ncat >/dev/null\nprint -r -- 'NT_STATUS_ACCESS_DENIED making remote directory \\Backup_zstd_0'\nprint -r -- 'password=sample-secret'\n")
+            for path in (binary, mock):
+                subprocess.run(adb + ["push", str(path), tmp + "/" + path.name], check=True)
+                subprocess.run(adb + ["shell", "chmod", "700", tmp + "/" + path.name], check=True)
+            subprocess.run(adb + ["shell", "-T", "sh"], input=("tmp="+tmp+"\n"+body).encode("utf8"), check=True)
+    finally:
+        subprocess.run(adb + ["shell", "rm", "-rf", "--", tmp], check=True)

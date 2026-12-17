@@ -30,7 +30,7 @@ internal class NativePickerController(private val session:NativeSession,private 
     fun model()=obj(
         "session" to identity,
         "selectionRevision" to revision,
-        "title" to if(multi)"選擇備份資料夾" else if(files)"選擇應用清單檔案" else "選擇備份目的地",
+        "title" to if(multi)"選擇備份資料夾" else if(files)"選擇應用清單" else "選擇備份目的地",
         "multi" to multi,
         "files" to files,
         "filtered" to filtered,
@@ -59,7 +59,9 @@ internal class NativePickerController(private val session:NativeSession,private 
             val paths=values.strings();require(paths.all{it.length<=8192&&!it.contains('\n')&&!it.contains('\r')});selected.clear();selected.addAll(if(multi)paths else paths.take(1))
         }
         if(filtered)restoreSelection=selected.singleOrNull()
-        load(saved?.optString("path")?:initial.firstOrNull()?:"")
+        // Rust resolves /sdcard against the current host user, including secondary FUSE mounts.
+        val defaultPath = if (files) "/sdcard" else ""
+        load(saved?.takeIf { it.has("path") && !it.isNull("path") }?.getString("path") ?: initial.firstOrNull() ?: defaultPath)
         val count=saved?.optInt("count",0)?.coerceIn(0,10000)?:0
         while(!filtered&&error.isEmpty()&&entries.size<count&&next!=null){val previous=entries.size;load(path,next!!,true);if(entries.size<=previous)break}
     }

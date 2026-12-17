@@ -1,5 +1,5 @@
 {
-  "rust": "1.100.0",
+  "rust": "1.100.1",
   "rust_target": "aarch64-linux-android",
   "ndk": "30.0.16248370",
   "android_api": 28,

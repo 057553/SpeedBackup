@@ -5,7 +5,7 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.*;
 import java.util.*;
 
-/** Run-scoped guard release and confirmed token retirement. Shell owns phase selection. */
+/** Run-scoped guard release and confirmed token retirement. The caller owns phase selection. */
 public final class GuardLifecycle {
     static int hostUser() {
         String value = System.getenv("SPEEDBACKUP_HOST_USER");
@@ -148,12 +148,36 @@ public final class GuardLifecycle {
         return selected;
     }
     static String run(String request) {
+        return execute(request, null);
+    }
+    static String inline(String body) {
+        int end = body.indexOf('\n');
+        if (end <= 0) return execute("", "");
+        return execute(body.substring(0, end), body.substring(end + 1));
+    }
+    private static String execute(String request, String properties) {
         StringBuilder out=new StringBuilder();
         int user=-1;String pkg="-";
         try {
-            File input=new File(request).getAbsoluteFile();File run=guardRequestDirectory(input.getParentFile());child(run,request);
-            if(!input.isFile()||input.length()>65536)throw new IOException("request");
-            Properties p=new Properties();try(Reader r=new InputStreamReader(new FileInputStream(input),StandardCharsets.UTF_8)){p.load(r);}
+            File run;
+            Properties p = new Properties();
+            if (properties != null) {
+                File dir = new File(request);
+                if (!dir.isAbsolute() || properties.isEmpty()
+                        || properties.getBytes(StandardCharsets.UTF_8).length > 65536) {
+                    throw new IOException("inline request");
+                }
+                run = guardRequestDirectory(dir);
+                p.load(new StringReader(properties));
+            } else {
+                File input = new File(request).getAbsoluteFile();
+                run = guardRequestDirectory(input.getParentFile());
+                child(run, request);
+                if (!input.isFile() || input.length() > 65536) throw new IOException("request");
+                try (Reader reader = new InputStreamReader(new FileInputStream(input), StandardCharsets.UTF_8)) {
+                    p.load(reader);
+                }
+            }
             user=number(p,"user",-1);pkg=p.getProperty("package","");String mode=p.getProperty("mode","");
             if(user<0 || !(pkg.equals("-") || pkg.matches("[A-Za-z0-9_]+(\\.[A-Za-z0-9_]+)+"))
                     || !Arrays.asList("app","observer","cgroup","net","all").contains(mode)

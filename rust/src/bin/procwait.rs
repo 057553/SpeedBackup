@@ -1,5 +1,4 @@
-#[path = "../web_language_map.rs"]
-mod output_language;
+use crate::speedscan::terminal_text;
 // procwait.rs - faithful Rust port of c/procwait.c
 // waitpid/pidfd based process waiter. Output markers, exit codes, and the
 // "pidfd only, never fall back to polling for the `pid` subcommand" design
@@ -34,7 +33,7 @@ fn errno_now() -> i32 {
 fn wait_child(command: &[String]) -> i32 {
     let cstrings: Vec<CString> = command
         .iter()
-        .map(|a| CString::new(a.as_str()).unwrap_or_else(|_| CString::new("").unwrap()))
+        .map(|a| CString::new(a.as_str()).unwrap_or_else(|_| CString::default()))
         .collect();
     let mut argv: Vec<*const c_char> = cstrings.iter().map(|c| c.as_ptr()).collect();
     argv.push(std::ptr::null());
@@ -96,7 +95,7 @@ fn wait_child(command: &[String]) -> i32 {
 /// not silently degrade to polling.
 fn wait_pidfd(pid: i32) -> i32 {
     if pid <= 0 {
-        eprintln!("{}", output_language::text("procwait: PID 必須大於 0"));
+        eprintln!("{}", terminal_text("procwait: PID 必須大於 0"));
         return 2;
     }
     let fd = unsafe { syscall(SYS_PIDFD_OPEN, pid, 0) } as i32;
@@ -107,7 +106,10 @@ fn wait_pidfd(pid: i32) -> i32 {
             return 0;
         }
         if e == ENOSYS || e == EINVAL {
-            eprintln!("{}", output_language::text("procwait: 此核心不支援 pidfd_open；不使用輪詢 fallback"));
+            eprintln!(
+                "{}",
+                terminal_text("procwait: 此核心不支援 pidfd_open；不使用輪詢 fallback")
+            );
             return 3;
         }
         eprintln!(
@@ -142,6 +144,30 @@ fn wait_pidfd(pid: i32) -> i32 {
     0
 }
 
+// A zombie leader can retain live threads. On unreadable task state,
+// conservatively keep the group in the scan.
+fn live_sibling(pid: &str) -> bool {
+    let Ok(tasks) = std::fs::read_dir(format!("/proc/{pid}/task")) else {
+        return true;
+    };
+    for task in tasks {
+        let Ok(task) = task else { return true };
+        if task.file_name() == pid {
+            continue;
+        }
+        match std::fs::read_to_string(task.path().join("stat")) {
+            Ok(s)
+                if matches!(
+                    s.rsplit_once(')')
+                        .and_then(|(_, t)| t.split_whitespace().next()),
+                    Some("Z" | "X")
+                ) => {}
+            Err(e) if matches!(e.raw_os_error(), Some(2 | 3)) => {}
+            _ => return true,
+        }
+    }
+    false
+}
 fn numeric_name(s: &str) -> bool {
     !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit())
 }
@@ -161,11 +187,18 @@ fn read_cmdline_first(pid: i32) -> std::io::Result<Option<String>> {
         let end = chunk[..n].iter().position(|&b| b == 0);
         raw.extend_from_slice(&chunk[..end.unwrap_or(n)]);
         if raw.len() > 65536 {
-            return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, "argv0 exceeds limit"));
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                "argv0 exceeds limit",
+            ));
         }
-        if end.is_some() || n == 0 { break; }
+        if end.is_some() || n == 0 {
+            break;
+        }
     }
-    if raw.is_empty() { return Ok(None); }
+    if raw.is_empty() {
+        return Ok(None);
+    }
     Ok(Some(String::from_utf8_lossy(&raw).into_owned()))
 }
 
@@ -227,10 +260,43 @@ fn scan_package_pids(pkg: &str, user: u32) -> Result<(String, usize), i32> {
             Err(e) if matches!(e.raw_os_error(), Some(2) | Some(3)) => continue,
             Err(e) => return Err(e.raw_os_error().unwrap_or(-1)),
         };
-        if meta.uid() / 100000 != user { continue; }
+        if meta.uid() / 100000 != user {
+            continue;
+        }
         let cmd = match read_cmdline_first(pid as i32) {
             Ok(Some(v)) => v,
-            Ok(None) => continue,
+            Ok(None) => {
+                // A dead leader can share its original argv with live sibling threads.
+                if !live_sibling(&name) {
+                    continue;
+                }
+                let tasks = match std::fs::read_dir(format!("/proc/{name}/task")) {
+                    Ok(v) => v,
+                    Err(e) if matches!(e.raw_os_error(), Some(2 | 3)) => continue,
+                    Err(e) => return Err(e.raw_os_error().unwrap_or(-1)),
+                };
+                let mut found = None;
+                for task in tasks {
+                    let task = task.map_err(|e| e.raw_os_error().unwrap_or(-1))?;
+                    if task.file_name() == name.as_str() {
+                        continue;
+                    }
+                    if let Ok(tid) = task.file_name().to_string_lossy().parse::<i32>() {
+                        match read_cmdline_first(tid) {
+                            Ok(Some(cmd)) if cmdline_matches_package(&cmd, pkg) => {
+                                found = Some(cmd);
+                                break;
+                            }
+                            Err(e) if !matches!(e.raw_os_error(), Some(2 | 3)) => {
+                                return Err(e.raw_os_error().unwrap_or(-1))
+                            }
+                            _ => {}
+                        }
+                    }
+                }
+                let Some(cmd) = found else { continue };
+                cmd
+            }
             Err(e) if matches!(e.raw_os_error(), Some(2) | Some(3)) => continue,
             Err(e) => return Err(e.raw_os_error().unwrap_or(-1)),
         };
@@ -274,8 +340,13 @@ fn scan_uid_pids(uid: u32) -> Result<(String, usize), i32> {
             Err(e) if matches!(e.raw_os_error(), Some(2) | Some(3)) => continue,
             Err(e) => return Err(e.raw_os_error().unwrap_or(-1)),
         };
-        let state = stat.rsplit_once(')').and_then(|(_, s)| s.split_whitespace().next()).ok_or(5)?;
-        if matches!(state, "Z" | "X") { continue; }
+        let state = stat
+            .rsplit_once(')')
+            .and_then(|(_, s)| s.split_whitespace().next())
+            .ok_or(5)?;
+        if matches!(state, "Z" | "X") && !live_sibling(&name) {
+            continue;
+        }
         count += 1;
         append_pid_capped(&mut out, &name);
     }
@@ -286,39 +357,78 @@ fn scan_uid_pids(uid: u32) -> Result<(String, usize), i32> {
 // Schedule scan starts on a bounded cadence; scanning itself must not add a
 // fresh 20ms sleep. The last scan still occurs after the full quiet interval.
 #[derive(Default)]
-struct ScanWaitStats { enabled: bool, scans: u64, scan_us: u128, wait_us: u128,
-    pidfds: u64, wakes: u64, fallback: u64 }
+struct ScanWaitStats {
+    enabled: bool,
+    scans: u64,
+    scan_us: u128,
+    wait_us: u128,
+    pidfds: u64,
+    wakes: u64,
+    fallback: u64,
+}
 impl Drop for ScanWaitStats {
     fn drop(&mut self) {
         if self.enabled {
             use std::io::Write;
             let _ = writeln!(std::io::stderr().lock(),"PROCWAIT_WAIT_STATS scans={} scanUs={} waitUs={} pidfdOpens={} eventWakes={} timerWaits={}",
-            self.scans,self.scan_us,self.wait_us,self.pidfds,self.wakes,self.fallback); }
+            self.scans,self.scan_us,self.wait_us,self.pidfds,self.wakes,self.fallback);
+        }
     }
 }
 struct ScanPidFd(i32);
-impl Drop for ScanPidFd { fn drop(&mut self) { unsafe { close(self.0); } } }
+impl Drop for ScanPidFd {
+    fn drop(&mut self) {
+        unsafe {
+            close(self.0);
+        }
+    }
+}
 fn scan_wait_until(pids: &str, deadline: Instant, stats: &mut ScanWaitStats) {
     let mut owned = Vec::new();
-    for pid in pids.split(',').filter_map(|s|s.parse::<i32>().ok()).filter(|p|*p>0) {
-        let fd=unsafe { syscall(SYS_PIDFD_OPEN,pid,0) } as i32;
-        if fd>=0 { owned.push(ScanPidFd(fd)); stats.pidfds+=1; }
-        else if errno_now()==ESRCH { return; } // Re-scan now, never infer empty.
+    for pid in pids
+        .split(',')
+        .filter_map(|s| s.parse::<i32>().ok())
+        .filter(|p| *p > 0)
+    {
+        let fd = unsafe { syscall(SYS_PIDFD_OPEN, pid, 0) } as i32;
+        if fd >= 0 {
+            owned.push(ScanPidFd(fd));
+            stats.pidfds += 1;
+        } else if errno_now() == ESRCH {
+            return;
+        } // Re-scan now, never infer empty.
     }
-    let mut fds:Vec<PollFd>=owned.iter().map(|f|PollFd{fd:f.0,events:POLLIN,revents:0}).collect();
-    if fds.is_empty() { stats.fallback+=1; }
+    let mut fds: Vec<PollFd> = owned
+        .iter()
+        .map(|f| PollFd {
+            fd: f.0,
+            events: POLLIN,
+            revents: 0,
+        })
+        .collect();
+    if fds.is_empty() {
+        stats.fallback += 1;
+    }
     loop {
-        let remaining=deadline.saturating_duration_since(Instant::now());
-        if remaining.is_zero() { return; }
-        let ms=((remaining.as_micros()+999)/1000).min(i32::MAX as u128) as i32;
-        let rc=unsafe { poll(fds.as_mut_ptr(),fds.len() as _,ms) };
-        if rc>0 { stats.wakes+=1; return; } // Exit/error/hangup all require re-scan.
-        if rc==0 { return; }
-        if errno_now()!=EINTR {
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            return;
+        }
+        let ms = ((remaining.as_micros() + 999) / 1000).min(i32::MAX as u128) as i32;
+        let rc = unsafe { poll(fds.as_mut_ptr(), fds.len() as _, ms) };
+        if rc > 0 {
+            stats.wakes += 1;
+            return;
+        } // Exit/error/hangup all require re-scan.
+        if rc == 0 {
+            return;
+        }
+        if errno_now() != EINTR {
             // Kernel restrictions must never turn an observer failure into GONE.
             // Bounded timer fallback retains the same mandatory /proc re-scan.
             std::thread::sleep(deadline.saturating_duration_since(Instant::now()));
-            stats.fallback+=1; return;
+            stats.fallback += 1;
+            return;
         }
     }
 }
@@ -412,8 +522,8 @@ fn verify_uid_frozen_entries(uid: u32) -> Result<Vec<(u32, u64, u64)>, String> {
     let mut v1_mount: Option<Option<String>> = None;
     let mut out = Vec::new();
     for entry in entries {
-        let entry = entry
-            .map_err(|e| format!("proc_entry_errno_{}", e.raw_os_error().unwrap_or(-1)))?;
+        let entry =
+            entry.map_err(|e| format!("proc_entry_errno_{}", e.raw_os_error().unwrap_or(-1)))?;
         let name = entry.file_name().to_string_lossy().into_owned();
         if !numeric_name(&name) {
             continue;
@@ -433,15 +543,22 @@ fn verify_uid_frozen_entries(uid: u32) -> Result<Vec<(u32, u64, u64)>, String> {
         let stat = match std::fs::read_to_string(format!("/proc/{}/stat", name)) {
             Ok(v) => v,
             Err(e) if matches!(e.raw_os_error(), Some(2) | Some(3)) => continue,
-            Err(e) => return Err(format!("proc_stat_errno_{}", e.raw_os_error().unwrap_or(-1))),
+            Err(e) => {
+                return Err(format!(
+                    "proc_stat_errno_{}",
+                    e.raw_os_error().unwrap_or(-1)
+                ))
+            }
         };
         let tail = stat
             .rsplit_once(") ")
             .map(|(_, s)| s)
             .ok_or_else(|| format!("bad_stat_pid={name}"))?;
         let fields: Vec<&str> = tail.split_whitespace().collect();
-        let state = *fields.first().ok_or_else(|| format!("bad_stat_pid={name}"))?;
-        if matches!(state, "Z" | "X") {
+        let state = *fields
+            .first()
+            .ok_or_else(|| format!("bad_stat_pid={name}"))?;
+        if matches!(state, "Z" | "X") && !live_sibling(&name) {
             continue;
         }
         let utime: u64 = fields
@@ -462,13 +579,11 @@ fn verify_uid_frozen_entries(uid: u32) -> Result<Vec<(u32, u64, u64)>, String> {
                     _ => return Err(format!("unfrozen_pid={name}")),
                 }
             }
-            Err(e) if e == ESRCH => {
-                if let Ok(recheck) = std::fs::symlink_metadata(format!("/proc/{}", name)) {
-                    if recheck.uid() == uid {
-                        return Err(format!("cgroup_unreadable_pid={name}"));
-                    }
-                }
-            }
+            Err(e) if e == ESRCH => match std::fs::symlink_metadata(format!("/proc/{}", name)) {
+                Ok(m) if m.uid() != uid => {}
+                Err(e) if matches!(e.raw_os_error(), Some(2 | 3)) => {}
+                _ => return Err(format!("cgroup_unreadable_pid={name}")),
+            },
             Err(e) => return Err(format!("cgroup_errno_{e}_pid={name}")),
         }
     }
@@ -542,9 +657,13 @@ pub(crate) fn verify_uid_frozen_continuity_command(args: &[String]) -> i32 {
             continue;
         }
         let mut parts = trimmed.split(':');
-        let (Some(p), Some(s), Some(u), Some(owner), None) =
-            (parts.next(), parts.next(), parts.next(), parts.next(), parts.next())
-        else {
+        let (Some(p), Some(s), Some(u), Some(owner), None) = (
+            parts.next(),
+            parts.next(),
+            parts.next(),
+            parts.next(),
+            parts.next(),
+        ) else {
             eprintln!("UID_FROZEN_CONTINUITY_FAILED uid={uid} reason=bad_snapshot_line");
             return LIVE_BEFORE_MUTATION;
         };
@@ -634,11 +753,43 @@ pub(crate) fn verify_pkg_gone_command(args: &[String], if_gone: bool) -> i32 {
     rc
 }
 
-pub(crate) fn wait_scan_gone(kind: &str, target: &str, timeout_ms: i64, stable_ms: i64, user: u32) -> i32 {
+pub(crate) fn wait_scan_gone(
+    kind: &str,
+    target: &str,
+    timeout_ms: i64,
+    stable_ms: i64,
+    user: u32,
+) -> i32 {
     wait_scan_gone_with_admission(kind, target, timeout_ms, stable_ms, user, false)
 }
 
-pub(crate) fn wait_scan_gone_with_admission(kind: &str, target: &str, timeout_ms: i64, stable_ms: i64, user: u32, require_empty_first: bool) -> i32 {
+pub(crate) fn wait_scan_gone_with_admission(
+    kind: &str,
+    target: &str,
+    timeout_ms: i64,
+    stable_ms: i64,
+    user: u32,
+    require_empty_first: bool,
+) -> i32 {
+    wait_scan_into(
+        kind,
+        target,
+        timeout_ms,
+        stable_ms,
+        user,
+        require_empty_first,
+        &mut std::io::stdout(),
+    )
+}
+pub(crate) fn wait_scan_into(
+    kind: &str,
+    target: &str,
+    timeout_ms: i64,
+    stable_ms: i64,
+    user: u32,
+    require_empty_first: bool,
+    output: &mut dyn std::io::Write,
+) -> i32 {
     let timeout_ms = timeout_ms.max(0);
     let stable_ms = stable_ms.max(0);
     let start = Instant::now();
@@ -651,14 +802,18 @@ pub(crate) fn wait_scan_gone_with_admission(kind: &str, target: &str, timeout_ms
         0
     };
     let mut first_empty: Option<Instant> = None;
-    let mut stats=ScanWaitStats{enabled:stable_ms>0 && std::env::var("SPEEDBACKUP_PROCWAIT_STATS").as_deref()==Ok("1"),..Default::default()};
+    let mut stats = ScanWaitStats {
+        enabled: stable_ms > 0 && std::env::var("SPEEDBACKUP_PROCWAIT_STATS").as_deref() == Ok("1"),
+        ..Default::default()
+    };
     loop {
-        let scan_start=Instant::now();
+        let scan_start = Instant::now();
         let (pids, count) = if kind == "uid" {
             match scan_uid_pids(uid) {
                 Ok(v) => v,
                 Err(e) => {
-                    println!(
+                    let _ = writeln!(
+                        output,
                         "PROCWAIT_SCAN_FAIL kind={} target={} errno={}",
                         kind, target, e
                     );
@@ -669,7 +824,8 @@ pub(crate) fn wait_scan_gone_with_admission(kind: &str, target: &str, timeout_ms
             match scan_package_pids(target, user) {
                 Ok(v) => v,
                 Err(e) => {
-                    println!(
+                    let _ = writeln!(
+                        output,
                         "PROCWAIT_SCAN_FAIL kind={} target={} errno={}",
                         kind, target, e
                     );
@@ -677,7 +833,8 @@ pub(crate) fn wait_scan_gone_with_admission(kind: &str, target: &str, timeout_ms
                 }
             }
         };
-        stats.scans+=1; stats.scan_us+=scan_start.elapsed().as_micros();
+        stats.scans += 1;
+        stats.scan_us += scan_start.elapsed().as_micros();
         // The entire quiet window precedes mutation. A process can start
         // after the first scan (for example just after package installation).
         if require_empty_first && count > 0 {
@@ -686,7 +843,8 @@ pub(crate) fn wait_scan_gone_with_admission(kind: &str, target: &str, timeout_ms
         if count == 0 {
             let fe = *first_empty.get_or_insert_with(Instant::now);
             if fe.elapsed().as_millis() as i64 >= stable_ms {
-                println!(
+                let _ = writeln!(
+                    output,
                     "GONE kind={} target={} stableMs={} elapsedMs={}",
                     kind,
                     target,
@@ -699,7 +857,8 @@ pub(crate) fn wait_scan_gone_with_admission(kind: &str, target: &str, timeout_ms
             first_empty = None;
         }
         if start.elapsed().as_millis() as i64 >= timeout_ms {
-            println!(
+            let _ =
+                writeln!(output,
                 "TIMEOUT kind={} target={} count={} pids={} timeoutMs={} stableMs={} elapsedMs={}",
                 kind,
                 target,
@@ -711,23 +870,27 @@ pub(crate) fn wait_scan_gone_with_admission(kind: &str, target: &str, timeout_ms
             );
             return 124;
         }
-        let mut deadline=(scan_start+std::time::Duration::from_millis(20))
-            .min(start+std::time::Duration::from_millis(timeout_ms as u64));
-        if let Some(fe)=first_empty {
-            deadline=deadline.min(fe+std::time::Duration::from_millis(stable_ms as u64));
+        let mut deadline = (scan_start + std::time::Duration::from_millis(20))
+            .min(start + std::time::Duration::from_millis(timeout_ms as u64));
+        if let Some(fe) = first_empty {
+            deadline = deadline.min(fe + std::time::Duration::from_millis(stable_ms as u64));
         }
-        let waiting=Instant::now();
+        let waiting = Instant::now();
         // Even exit/error events or scans slower than 20ms must yield. Never
         // extend this floor beyond the operation timeout. Slow scans regain the
         // old 20ms rest instead of consuming almost the entire CPU slice. This changes only
         // re-scan scheduling, never the empty-process or stable-window test.
-        let backoff_ms=if scan_start.elapsed()>=std::time::Duration::from_millis(20) {20} else {2};
-        let floor=(waiting+std::time::Duration::from_millis(backoff_ms))
-            .min(start+std::time::Duration::from_millis(timeout_ms as u64));
-        deadline=deadline.max(floor);
-        scan_wait_until(&pids,deadline,&mut stats);
+        let backoff_ms = if scan_start.elapsed() >= std::time::Duration::from_millis(20) {
+            20
+        } else {
+            2
+        };
+        let floor = (waiting + std::time::Duration::from_millis(backoff_ms))
+            .min(start + std::time::Duration::from_millis(timeout_ms as u64));
+        deadline = deadline.max(floor);
+        scan_wait_until(&pids, deadline, &mut stats);
         std::thread::sleep(floor.saturating_duration_since(Instant::now()));
-        stats.wait_us+=waiting.elapsed().as_micros();
+        stats.wait_us += waiting.elapsed().as_micros();
     }
 }
 
@@ -798,14 +961,28 @@ fn parse_uid_strtoul_like(s: &str) -> Option<u32> {
 
 fn print_help(program: &str) {
     println!(
-        "用法:\n  {} run COMMAND [ARG...]\n  {} pid PID\n  {} pkg-gone USER_ID PACKAGE [TIMEOUT_MS] [STABLE_MS]\n  {} pkg-stable USER_ID PACKAGE [TIMEOUT_MS] [STABLE_MS]\n  {} uid-gone UID [TIMEOUT_MS] [STABLE_MS]\n",
-        program, program, program, program, program
+        "{}\n  {} run COMMAND [ARG...]\n  {} pid PID\n  {} pkg-gone USER_ID PACKAGE [TIMEOUT_MS] [STABLE_MS]\n  {} pkg-stable USER_ID PACKAGE [TIMEOUT_MS] [STABLE_MS]\n  {} uid-gone UID [TIMEOUT_MS] [STABLE_MS]\n",
+        terminal_text("用法:"), program, program, program, program, program
     );
-    println!("{}", output_language::text("run：啟動自己的子程序並以 waitpid() 阻塞等待。"));
-    println!("{}", output_language::text("pid：以 pidfd_open()+poll() 等待任意 PID；核心不支援就報錯，"));
-    println!("{}", output_language::text("     不回退成 sleep/pidof 輪詢。"));
-    println!("{}", output_language::text("pkg-gone/pkg-stable：掃 /proc/cmdline 等 package 或 package:process 消失並穩定。"));
-    println!("{}", output_language::text("uid-gone：掃 /proc/<pid> owner uid 消失並穩定。"));
+    println!(
+        "{}",
+        terminal_text("run：啟動自己的子程序並以 waitpid() 阻塞等待。")
+    );
+    println!(
+        "{}",
+        terminal_text("pid：以 pidfd_open()+poll() 等待任意 PID；核心不支援就報錯，")
+    );
+    println!("{}", terminal_text("     不回退成 sleep/pidof 輪詢。"));
+    println!(
+        "{}",
+        terminal_text(
+            "pkg-gone/pkg-stable：掃 /proc/cmdline 未指定冒號時包含主程序與所有子程序，指定 package:process 時只匹配該程序。"
+        )
+    );
+    println!(
+        "{}",
+        terminal_text("uid-gone：掃 /proc/<pid> owner uid 消失並穩定。")
+    );
 }
 
 pub(crate) fn run() {
@@ -824,11 +1001,22 @@ pub(crate) fn run() {
         match parse_pid_main_arg(&args[2]) {
             Some(v) => wait_pidfd(v),
             None => {
-                eprintln!("{}", output_language::text("procwait: 無效 PID"));
+                eprintln!("{}", terminal_text("procwait: 無效 PID"));
                 2
             }
         }
     } else if args.len() >= 4 && (args[1] == "pkg-gone" || args[1] == "pkg-stable") {
+        let (pkg, suffix) = args[3]
+            .split_once(':')
+            .map_or((args[3].as_str(), None), |(p, s)| (p, Some(s)));
+        let valid = |s: &str| {
+            !s.is_empty()
+                && s.bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b == b'.' || b == b'_')
+        };
+        if !pkg.contains('.') || !valid(pkg) || suffix.is_some_and(|s| !valid(s)) {
+            std::process::exit(2);
+        }
         let user = match args[2].parse::<u32>() {
             Ok(n) => n,
             Err(_) => std::process::exit(2),
@@ -844,5 +1032,5 @@ pub(crate) fn run() {
         print_help(argv0);
         2
     };
-    std::process::exit(rc);
+    std::process::exit(crate::output_status(rc));
 }

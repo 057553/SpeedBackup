@@ -96,7 +96,7 @@ final class TimelineIdentity {
         for(String name:new String[]{"odlh.db","aux.db"})try(SQLiteDatabase db=TimelineDatabase.open(new File(input,name),SQLiteDatabase.OPEN_READWRITE|SQLiteDatabase.NO_LOCALIZED_COLLATORS)){
             db.beginTransaction();try {
                 String trigger=null;
-                if(name.equals("odlh.db")){trigger=TimelineDatabase.scalar(db,"SELECT sql FROM sqlite_master WHERE type='trigger' AND name='semantic_segment_table_update_timestamp_millis_trigger'");need(trigger!=null&&trigger.startsWith("CREATE TRIGGER"),"timeline_update_trigger_unsupported");db.execSQL("DROP TRIGGER semantic_segment_table_update_timestamp_millis_trigger");}
+                if(name.equals("odlh.db")){trigger=TimelineDatabase.scalar(db,"SELECT (SELECT sql FROM sqlite_master WHERE type='trigger' AND name='semantic_segment_table_update_timestamp_millis_trigger')");need(trigger!=null&&trigger.startsWith("CREATE TRIGGER"),"timeline_update_trigger_unsupported");db.execSQL("DROP TRIGGER semantic_segment_table_update_timestamp_millis_trigger");}
                 if(name.equals("odlh.db"))for(Map.Entry<Long,Long> entry:databaseMap.entrySet()) {
                     ByteArrayOutputStream encoded=new ByteArrayOutputStream();writeVarint(encoded,entry.getKey());
                     try(SQLiteStatement check=db.compileStatement("SELECT count(*) FROM semantic_segment_table WHERE instr(semantic_segment,?)>0")) {

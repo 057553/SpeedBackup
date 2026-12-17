@@ -371,8 +371,11 @@ final class UidNetworkBlockUtil {
                 return ok;
             } catch (Throwable t) {
                 provider = "direct-netpolicy-failed";
+                Throwable cause = t.getCause() == null ? t : t.getCause();
                 logLine("UID_NET_BLOCK_APPLY stage=netpolicy ok=false exception=" + sanitize(t.getClass().getName())
-                        + " message=" + sanitize(t.getMessage()));
+                        + " cause=" + sanitize(cause.getClass().getName())
+                        + " targetPolicy=" + targetPolicy + " originalPolicy=" + originalUidPolicy
+                        + " message=" + sanitize(cause.getMessage()));
                 return false;
             }
         }
@@ -386,7 +389,7 @@ final class UidNetworkBlockUtil {
         }
 
         String restore(String reason) {
-            if (uid < 0 && !policyTouched && !netdTouched) return restoreLocked(reason);
+            if (!policyTouched && !netdTouched) return restoreLocked(reason);
             try (UidPolicyLock ownership = UidPolicyLock.acquire(uid)) {
                 return restoreLocked(reason);
             } catch (Exception e) {
@@ -631,6 +634,9 @@ final class UidNetworkBlockUtil {
             String restoreOut = s.restore("persistent-" + reason);
             out.append(restoreOut);
             if (restoreDoneAndStateDeleted(restoreOut)) {
+                NetBlockSession current = SESSIONS.get(s.token);
+                if (current != null && current.userId == s.userId && current.uid == s.uid
+                        && current.packageName.equals(s.packageName)) SESSIONS.remove(s.token);
                 out.append("UID_NET_BLOCK_PERSISTENT_RESTORE_DONE source=").append(sanitize(source))
                         .append(" token=").append(s.token)
                         .append(" user=").append(s.userId)

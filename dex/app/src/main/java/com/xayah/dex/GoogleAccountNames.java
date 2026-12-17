@@ -78,7 +78,9 @@ final class GoogleAccountNames {
         List<Account> known=read(user),result=new ArrayList<>();
         for(String name:new String[]{"odlh-storage.db","aux-odlh-storage.db"}) {
         File file=new File("/data/user/"+user+"/com.google.android.gms/databases/"+name);
-        if(name.startsWith("aux") && TimelineDatabase.missing(file))continue;
+        if(name.startsWith("aux")) {
+            if(TimelineDatabase.missing(file))continue;
+        } else TimelineDatabase.primaryRegular(file);
         String query=name.startsWith("aux")?"SELECT DISTINCT obfuscated_gaia_id FROM aux_semantic_segment_table":"SELECT obfuscated_gaia_id FROM semantic_segment_table UNION SELECT obfuscated_gaia_id FROM edited_segment_table";
         try(SQLiteDatabase db=TimelineDatabase.open(file,TimelineDatabase.RO); Cursor rows=db.rawQuery(query,null)) {
             while(rows.moveToNext()){

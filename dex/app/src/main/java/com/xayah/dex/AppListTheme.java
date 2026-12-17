@@ -40,6 +40,10 @@ public final class AppListTheme {
 
     public static void main(String[] args) {
         if (args.length != 0) System.exit(2);
+        System.out.print(snapshot());
+    }
+
+    static String snapshot() {
         boolean dynamic = true;
         int light = 0xff6750a4, dark = 0xffd0bcff;
         try {
@@ -52,8 +56,6 @@ public final class AppListTheme {
         StringBuilder out = new StringBuilder(dynamic ? "source=system\n" : "source=fallback\n");
         palette(out, false, light);
         palette(out, true, dark);
-        System.out.print(out);
-        System.out.flush();
-        System.exit(0);
+        return out.toString();
     }
 }

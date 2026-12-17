@@ -18,7 +18,6 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import top.yukonga.miuix.kmp.utils.PagerNavigationSpringSpec
-import top.yukonga.miuix.kmp.utils.springAnimateToPage
 import androidx.compose.foundation.pager.PagerDefaults
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
@@ -137,7 +136,12 @@ internal fun validateNativeMenu(menu:JSONObject?) {
     val materialPageSpec=androidx.compose.material3.MaterialTheme.motionScheme.defaultSpatialSpec<Float>()
     val pageSpec=if(material)materialPageSpec else PagerNavigationSpringSpec
     val reduceMotion by rememberUpdatedState(data.optBoolean("reducedMotion"))
+    var pendingRevision by remember(epoch) { mutableLongStateOf(0) }
     var pageAnimations by remember { mutableIntStateOf(0) }
+    val activeNavigation by rememberUpdatedState(LocalNativeNavigationActive.current)
+    val pagerAnchor=remember(pager){mutableStateOf<androidx.compose.ui.layout.LayoutCoordinates?>(null)}
+    var rollback by remember(pager,epoch){mutableStateOf<kotlinx.coroutines.Job?>(null)}
+    DisposableEffect(pager,epoch){onDispose { rollback?.cancel() }}
     suspend fun animatePage(index:Int){
         // Programmatic tab motion must not consume the first child DOWN merely
         // to stop its spring. Keep child clicks live while the transition finishes.
@@ -145,20 +149,25 @@ internal fun validateNativeMenu(menu:JSONObject?) {
         pageAnimations++
         try {
             if(reduceMotion)pager.scrollToPage(index)
-            else if(material)pager.animateScrollToPage(index,animationSpec=materialPageSpec)
-            else pager.springAnimateToPage(index)
+            // Keep the Miuix spring, but let Compose settle by scrolling. The
+            // Miuix helper forces updateCurrentPage after its last frame, which
+            // can dispose prefetch slots after their owner has detached.
+            else pager.animateScrollToPage(index,animationSpec=pageSpec)
         } finally { pageAnimations-- }
     }
 
+    // The pager collector may start on a read-only back preview. Use the
+    // current action once live, keeping the collector scoped to its epoch.
+    val currentDispatch by rememberUpdatedState(dispatch)
     val latestData by rememberUpdatedState(data)
     val latestSelected by rememberUpdatedState(selectedPage)
-    var lastDispatchedPage by remember { mutableIntStateOf(selectedPage) }
+    var lastDispatchedPage by remember(epoch) { mutableIntStateOf(selectedPage) }
     var predictingBack by remember { mutableStateOf(false) }
     var backGestureGeneration by remember { mutableIntStateOf(0) }
-    val activeNavigation by rememberUpdatedState(LocalNativeNavigationActive.current)
     val backPanel=data.optInt("backPanel",-1)
     // Tab Back belongs to this pager, not the outer document history.
     NativePredictiveBackHandler(enabled=LocalNativeNavigationActive.current&&backPanel in 0..2) { events ->
+        rollback?.cancel()
         val startPosition=pager.currentPage+pager.currentPageOffsetFraction
         val startSelected=latestSelected
         val target=latestData.optInt("backPanel",-1)
@@ -188,7 +197,16 @@ internal fun validateNativeMenu(menu:JSONObject?) {
         } catch(cancelled:kotlinx.coroutines.CancellationException) {
             // A newer tab can cancel the finishing animation after Back committed.
             // Only a cancelled gesture should restore the original page.
-            if(!committed&&activeNavigation&&gestureGeneration==backGestureGeneration)kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable){animatePage(latestSelected)}
+            // A gesture may be cancelled by disposal itself. Bind the return
+            // animation to this composition, never to a non-cancellable job.
+            if(!committed&&activeNavigation&&gestureGeneration==backGestureGeneration){
+                rollback=scope.launch {
+                    if(activeNavigation && gestureGeneration==backGestureGeneration &&
+                        pagerAnchor.value?.isAttached==true && pendingRevision==0L){
+                        animatePage(latestSelected)
+                    }
+                }
+            }
             throw cancelled
         } finally {
             // A cancelled gesture may finish after the next gesture has already started.
@@ -209,8 +227,7 @@ internal fun validateNativeMenu(menu:JSONObject?) {
     val moving=pager.isScrollInProgress||lists.any{it.isScrollInProgress}
     LaunchedEffect(moving){onMotion(moving)}
     DisposableEffect(Unit){onDispose{onMotion(false)}}
-    var pendingRevision by remember { mutableLongStateOf(0) }
-    var choosing by remember { mutableStateOf<String?>(null) }
+    var choosing by remember(epoch) { mutableStateOf<String?>(null) }
     fun send(kind:String,id:String="",value:String=""):Boolean {
         // Miuix starts its scroll mutation on pointer DOWN, even for a tap.
         // Gesture consumption already cancels clicks after horizontal touch slop.
@@ -236,6 +253,7 @@ internal fun validateNativeMenu(menu:JSONObject?) {
     }
     DisposableEffect(glassControls){onDispose{glassControls.editing=false;glassControls.pending=false}}
     fun navigate(index:Int) {
+        rollback?.cancel()
         choosing=null
         // Commit tab intent before its animation: a child can be clicked while
         // the spring is still moving. An older page acknowledgement must not
@@ -265,11 +283,11 @@ internal fun validateNativeMenu(menu:JSONObject?) {
             if(page!=null&&page!=lastDispatchedPage){
                 lastDispatchedPage=page
                 pendingRevision=nativePageRevision.incrementAndGet()
-                dispatch.invoke("menu:"+JSONObject().put("kind","page").put("index",page).put("revision",pendingRevision),epoch)
+                currentDispatch.invoke("menu:"+JSONObject().put("kind","page").put("index",page).put("revision",pendingRevision),epoch)
             }
         }
     }
-    LaunchedEffect(pendingRevision) {
+    LaunchedEffect(epoch,pendingRevision) {
         val ticket=pendingRevision
         if(ticket>0){
             kotlinx.coroutines.delay(2000)
@@ -286,7 +304,7 @@ internal fun validateNativeMenu(menu:JSONObject?) {
     }
     // Reconcile every acknowledged snapshot: a page acknowledgement and Back
     // can be coalesced into one model update. Revision equality is not a Back signal.
-    LaunchedEffect(selectedPage,menu.optLong("revision")) {
+    LaunchedEffect(epoch,selectedPage,menu.optLong("revision")) {
         val ack=menu.optLong("revision")
         if(ack<pendingRevision)return@LaunchedEffect
         pendingRevision=0
@@ -347,20 +365,22 @@ internal fun validateNativeMenu(menu:JSONObject?) {
                               if(r.optString("description").isNotEmpty())BasicText(r.optString("description"),style=controlStyle(13,false,true))
                           }
                       }
-                      Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(6.dp)){
-                          options.forEach { opt ->
-                              val optVal=opt.getString("value")
-                              val optLabel=opt.getString("label")
-                              val selectedOpt=optVal==currentVal
-                              val optEnabled=chipEnabled&&!opt.optBoolean("disabled")
-                              val shape=RoundedCornerShape(12.dp)
-                              val chipWeight=optLabel.length.coerceIn(2,6)*.32f+.36f
-                              Box(Modifier.weight(chipWeight).clip(shape)
-                                  .background(if(selectedOpt)chipActiveBg else chipIdleBg)
-                                  .then(if(selectedOpt)Modifier.border(1.5.dp,chipAccent,shape) else Modifier)
-                                  .clickable(enabled=optEnabled){if(!selectedOpt)send("value",r.getString("id"),optVal)}
-                                  .padding(horizontal=4.dp,vertical=9.dp),contentAlignment=Alignment.Center){
-                                  BasicText(optLabel,style=controlStyle(12,selectedOpt).copy(color=if(selectedOpt)chipActiveFg else controlText.copy(alpha=if(optEnabled).85f else .4f)),maxLines=1,overflow=androidx.compose.ui.text.style.TextOverflow.Ellipsis)
+                      options.chunked(3).forEach { rowOptions ->
+                          Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min),horizontalArrangement=Arrangement.spacedBy(6.dp)){
+                              rowOptions.forEach { opt ->
+                                  val optVal=opt.getString("value")
+                                  val optLabel=opt.getString("label")
+                                  val selectedOpt=optVal==currentVal
+                                  val optEnabled=chipEnabled&&!opt.optBoolean("disabled")
+                                  val shape=RoundedCornerShape(12.dp)
+                                  val chipWeight=if(optVal=="crimson")2f else 1f
+                                  Box(Modifier.weight(chipWeight).fillMaxHeight().clip(shape)
+                                      .background(if(selectedOpt)chipActiveBg else chipIdleBg)
+                                      .then(if(selectedOpt)Modifier.border(1.5.dp,chipAccent,shape) else Modifier)
+                                      .clickable(enabled=optEnabled){if(!selectedOpt)send("value",r.getString("id"),optVal)}
+                                      .padding(horizontal=4.dp,vertical=9.dp),contentAlignment=Alignment.Center){
+                                      BasicText(optLabel,style=controlStyle(12,selectedOpt).copy(color=if(selectedOpt)chipActiveFg else controlText.copy(alpha=if(optEnabled).85f else .4f),textAlign=TextAlign.Center))
+                                  }
                               }
                           }
                       }
@@ -392,9 +412,9 @@ internal fun validateNativeMenu(menu:JSONObject?) {
                       val id=r.getString("id")
                       val modelValue=r.getString("value").toFloat()
                       val latestModelValue by rememberUpdatedState(modelValue)
-                      var monitorValue by remember(id) { mutableFloatStateOf(modelValue) }
-                      var editing by remember(id) { mutableStateOf(false) }
-                      var pending by remember(id) { mutableStateOf(false) }
+                      var monitorValue by remember(epoch,id) { mutableFloatStateOf(modelValue) }
+                      var editing by remember(epoch,id) { mutableStateOf(false) }
+                      var pending by remember(epoch,id) { mutableStateOf(false) }
 
                       // Model updates must not move the thumb during a gesture.
                       // After cancellation restore the latest model; after a commit
@@ -445,15 +465,6 @@ internal fun validateNativeMenu(menu:JSONObject?) {
     val navigationBackdrop=rememberCombinedBackdrop(backdrop,contentBackdrop)
     val density=androidx.compose.ui.platform.LocalDensity.current
     val feedbackContext=androidx.compose.ui.platform.LocalContext.current
-    val feedback=menu.optString("status")
-    val monitorFeedback=menu.optString("monitorStatus")
-    LaunchedEffect(feedback,monitorFeedback){
-        val secondary=pager.currentPage!=0||themePage
-        if(secondary){
-            val message=listOf(feedback,NativeLanguage.text(feedbackContext,monitorFeedback)).filter{it.isNotBlank()}.joinToString("\n")
-            if(message.isNotEmpty())android.widget.Toast.makeText(feedbackContext,message,android.widget.Toast.LENGTH_SHORT).show()
-        }
-    }
     val safeBottom = data.optDouble("safeBottom", (data.optDouble("bottom", 20.0) - 20.0).coerceAtLeast(0.0)).coerceIn(0.0, 152.0).dp
     val navigationBottom = if (safeBottom > 0.dp) safeBottom + 8.dp else 28.dp
     val navigationTopSpace = 8.dp
@@ -469,7 +480,7 @@ internal fun validateNativeMenu(menu:JSONObject?) {
         // Share each theme's motion spec across touch release, wheel and tab clicks.
         HorizontalPager(state=pager,userScrollEnabled=gesturesEnabled,overscrollEffect=null,
             flingBehavior=flingBehavior,
-            modifier=Modifier.fillMaxSize()
+            modifier=Modifier.fillMaxSize().onGloballyPositioned { pagerAnchor.value=it }
                 .then(if(throughContent)Modifier.onGloballyPositioned { contentOrigin = it }.drawWithContent {
                     contentLayer.record { this@drawWithContent.drawContent() }
                     drawLayer(contentLayer)
@@ -1077,8 +1088,9 @@ internal fun validateNativeMenu(menu:JSONObject?) {
                                 if(col.luminance()>.35f)androidx.compose.ui.graphics.lerp(col,Color(0xFF141824),.52f) else col
                             }
                         }
-                        val previewHasWallpaper=NativeUserWallpaper.enabled&&NativeUserWallpaper.rendered!=null
-                        Box(Modifier.fillMaxWidth().then(if(previewHasWallpaper)Modifier else Modifier.background(background)).padding(bottom=6.dp)){
+                        val previewBackdropVisible=(NativeUserWallpaper.enabled&&NativeUserWallpaper.rendered!=null)||
+                            data.optBoolean("nativeSky")||data.optBoolean("nativeNightSky")||data.optString("theme")=="crimson"
+                        Box(Modifier.fillMaxWidth().then(if(previewBackdropVisible)Modifier else Modifier.background(background)).padding(bottom=6.dp)){
                         Box(Modifier.fillMaxWidth().clip(RoundedCornerShape(if(material)16.dp else 24.dp))){
                             Box(Modifier.matchParentSize().layerBackdrop(previewBackdrop)
                                 .background(androidx.compose.ui.graphics.Brush.linearGradient(gradColors))) {
@@ -1172,11 +1184,10 @@ internal fun validateNativeMenu(menu:JSONObject?) {
         val noticeOldIp = addressNotice?.optString("oldIp").orEmpty()
         val noticeNewIp = addressNotice?.optString("newIp").orEmpty()
         val showAddressNotice = noticeId.isNotEmpty() && noticeProtocol.isNotEmpty() && noticeOldIp.isNotEmpty() && noticeNewIp.isNotEmpty() && !themePage
-        val currentAddressNoticeEpoch by rememberUpdatedState(epoch)
-        LaunchedEffect(noticeId, showAddressNotice) {
-            if (showAddressNotice) {
+        LaunchedEffect(noticeId, showAddressNotice, activeNavigation, epoch) {
+            if (showAddressNotice && activeNavigation) {
                 kotlinx.coroutines.delay(6000)
-                dispatch.invoke("address-change:dismiss:$noticeId", currentAddressNoticeEpoch)
+                if(activeNavigation)currentDispatch.invoke("address-change:dismiss:$noticeId", epoch)
             }
         }
         androidx.compose.animation.AnimatedVisibility(

@@ -93,7 +93,7 @@ class ReceiptTest {
         self.assertIn('throw new IllegalStateException("External restore policy failed",e);', source)
 
     def test_native_capture_and_result_remain_authoritative(self):
-        native = (ROOT / 'rust/src/file_rpc.rs').read_text(encoding='utf-8')
+        native = (ROOT / 'rust/src/storage/file_rpc.rs').read_text(encoding='utf-8')
         self.assertIn('dup2(writer.as_raw_fd(), 1)', native)
         self.assertIn('dup2(writer.as_raw_fd(), 2)', native)
         self.assertIn('waitpid(pid, &mut status, 1)', native)

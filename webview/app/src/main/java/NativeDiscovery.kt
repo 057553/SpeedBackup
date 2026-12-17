@@ -21,7 +21,11 @@ internal class NativeDiscovery(private val session:NativeSession,protocol:String
     fun matchedEndpoints(includeCandidates:Boolean=false):List<Endpoint> =
         endpoints.filter{(includeCandidates || !it.candidate) && (protocol.isEmpty() || it.type.equals(protocol,true))}
     val hasMatched:Boolean get()=matchedEndpoints(includeCandidates=false).isNotEmpty()
-    data class Endpoint(val name:String,val type:String,val address:String,val url:String,val identity:String,val candidate:Boolean=false,val networkInterface:String="") {
+    data class Endpoint(val name:String,val type:String,val address:String,val url:String,val identity:String,val candidate:Boolean=false,val networkInterface:String="",val confirmedFixed:Boolean=false) {
+        fun fixedAddress()=copy(identity="",networkInterface="",confirmedFixed=true)
+        val fixedWarning:String get()="請確認這是你的伺服器。驗證時會透過目前網路（可能經過 VPN）傳送帳密。"+
+            (if(url.startsWith("http://",true))"HTTP 連線未加密。" else "")+
+            "驗證成功並儲存後將使用固定地址，保留原有追蹤偏好，暫不自動換址。"
         val title:String get(){
             val path=runCatching{android.net.Uri.parse(url).lastPathSegment}.getOrNull().orEmpty()
             if(type.equals("SMB",true))return if(path.isEmpty())"SMB · $address" else "SMB · $path"
@@ -39,6 +43,9 @@ internal class NativeDiscovery(private val session:NativeSession,protocol:String
     private var targetId=""
     var resolving=false; private set
     private val transport=session.api.fork()
+    var routeConflict:Endpoint?=null; private set
+    var needsRescan=false; private set
+    fun allowManualEntry(){if(!resolving&&routeConflict==null)needsRescan=false}
     var running=false; private set
     var failed=false; private set
     var message=""; private set
@@ -86,13 +93,13 @@ internal class NativeDiscovery(private val session:NativeSession,protocol:String
             finally{transport.close()}
         },"native-discovery-stop").apply{isDaemon=true;start()}
     }
-    fun resolve(endpoint:Endpoint,user:String,password:String,onAuthenticationRequired:(Endpoint,String)->Unit,onUnavailable:()->Unit={},onVerified:(Endpoint)->Unit){
+    fun resolve(endpoint:Endpoint,user:String,password:String,onAuthenticationRequired:(Endpoint,String)->Unit,onUnavailable:()->Unit={},reuseSaved:Boolean=false,revision:String="",onVerified:(Endpoint)->Unit){
         if(closed||resolving)return
         credentials.clear()
-        stop();resolving=true;message=if(endpoint.type.equals("SMB",true))"正在讀取共用資料夾並確認地址…" else "正在確認 WebDAV 完整地址…"
+        stop();routeConflict=null;needsRescan=false;resolving=true;message=if(endpoint.type.equals("SMB",true))"正在讀取共用資料夾並確認地址…" else "正在確認 WebDAV 完整地址…"
         val api=session.api.fork();targetTransport=api
         targetId=UUID.randomUUID().toString().replace("-","")
-        val body=JSONObject().put("requestId",targetId).put("protocol",protocolKey(endpoint.type)).put("url",endpoint.url).put("identity",endpoint.identity).put("interface",endpoint.networkInterface).put("user",user).put("password",password).toString()
+        val body=JSONObject().put("requestId",targetId).put("reuseSaved",reuseSaved).put("revision",revision).put("protocol",protocolKey(endpoint.type)).put("url",endpoint.url).put("identity",endpoint.identity).put("interface",endpoint.networkInterface).put("user",user).put("password",password).toString()
         session.emit()
         Thread({
             try{
@@ -102,10 +109,14 @@ internal class NativeDiscovery(private val session:NativeSession,protocol:String
                         resolving=false;targetTransport=null
                         val error=result.optString("error")
                         if(error.isNotEmpty()){
+                            needsRescan=result.optString("reason") in setOf("route_changed","route_unconfirmed","retry")
+                            if(result.optString("reason")=="route_changed"&&endpoint.networkInterface.isNotBlank())routeConflict=endpoint
+                            val reason=when(result.optString("reason")){"route_changed"->"route-changed";"route_unconfirmed"->"route-unknown";"auth_failed"->"auth-failed";else->"unavailable"}
+                            session.diagnostic("native-tracking:verify:${protocolKey(endpoint.type)}:$reason")
                             message=error
-                            if(result.optString("reason")=="auth_failed")onAuthenticationRequired(endpoint,error) else onUnavailable()
+                            if(result.optString("reason") in setOf("auth_failed","new"))onAuthenticationRequired(endpoint,error) else onUnavailable()
                         }
-                        else if(result.optBoolean("verified"))onVerified(endpoint)
+                        else if(result.optBoolean("verified"))onVerified(if(reuseSaved)endpoint.copy(url=result.getString("url"),identity=result.getString("identity")) else endpoint)
                         else {
                             val urls=result.getJSONArray("urls")
                             val resolvedUrls=(0 until urls.length()).map{urls.getString(it)}
@@ -113,7 +124,7 @@ internal class NativeDiscovery(private val session:NativeSession,protocol:String
                             endpoints=resolvedUrls.map{endpoint.copy(url=it)}
                             message="已找到完整地址，請選擇共用資料夾；確認可存取後即可儲存。"
                             if(endpoints.isEmpty())onUnavailable()
-                            if(endpoints.size==1)resolve(endpoints.single(),user,password,onAuthenticationRequired,onUnavailable,onVerified)
+                            if(endpoints.size==1)resolve(endpoints.single(),user,password,onAuthenticationRequired,onUnavailable,onVerified=onVerified)
                         }
                         session.emit()
                     }

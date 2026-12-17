@@ -17,7 +17,10 @@ public interface SettingsState {
         return (type << SETTINGS_TYPE_SHIFT) | userId;
     }
 
+    void deferUntilExplicitPersistLocked();
     void persistSyncLocked();
+    void stageLocked(java.io.File target);
+    java.util.Map<String, String> valuesLocked();
 
     Setting getSettingLocked(String name);
 

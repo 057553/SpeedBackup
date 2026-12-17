@@ -1,18 +1,3 @@
-diff --git a/build-logic/src/main/kotlin/module.publication.gradle.kts b/build-logic/src/main/kotlin/module.publication.gradle.kts
-index 3278b86..5455c68 100644
---- a/build-logic/src/main/kotlin/module.publication.gradle.kts
-+++ b/build-logic/src/main/kotlin/module.publication.gradle.kts
-@@ -26,7 +26,7 @@ val versionSuffix = when {
-         if (v.isNullOrBlank()) "-rc" else "-rc$v"
-     }
- 
--    else -> "-${getGitHashShort()}-SNAPSHOT"
-+    else -> "-${getGitHashShort()}-sb1-SNAPSHOT"
- }
- 
- group = BuildConfig.LIBRARY_ID
-diff --git a/miuix-ui/src/commonMain/kotlin/top/yukonga/miuix/kmp/utils/PagerGestureUtils.kt b/miuix-ui/src/commonMain/kotlin/top/yukonga/miuix/kmp/utils/PagerGestureUtils.kt
-index a5d83d2..ede3c5b 100644
 --- a/miuix-ui/src/commonMain/kotlin/top/yukonga/miuix/kmp/utils/PagerGestureUtils.kt
 +++ b/miuix-ui/src/commonMain/kotlin/top/yukonga/miuix/kmp/utils/PagerGestureUtils.kt
 @@ -5,6 +5,7 @@
@@ -23,7 +8,7 @@ index a5d83d2..ede3c5b 100644
  import androidx.compose.animation.core.SpringSpec
  import androidx.compose.animation.core.animate
  import androidx.compose.animation.core.spring
-@@ -98,6 +99,7 @@ private suspend fun PagerState.animateToPage(
+@@ -102,6 +103,7 @@
      scrollScope: ScrollScope,
      target: Int,
      initialVelocity: Float = 0f,
@@ -31,7 +16,7 @@ index a5d83d2..ede3c5b 100644
  ) = with(scrollScope) {
      if (pageCount == 0) return@with
      val destination = target.coerceIn(0, pageCount - 1)
-@@ -110,7 +112,7 @@ private suspend fun PagerState.animateToPage(
+@@ -114,7 +116,7 @@
              initialValue = 0f,
              targetValue = distance,
              initialVelocity = initialVelocity,
@@ -40,7 +25,7 @@ index a5d83d2..ede3c5b 100644
          ) { currentValue, _ ->
              previousValue += scrollBy(currentValue - previousValue)
          }
-@@ -158,6 +160,8 @@ object PagerGestureNestedScrollConnection : NestedScrollConnection {
+@@ -162,6 +164,8 @@
   * @param mode the interception mode; [PagerInterceptionMode.CrossAxis] is the default.
   * @param enabled when false the modifier is a no-op.
   * @param onTriggered called when the pager takes over an input.
@@ -49,7 +34,7 @@ index a5d83d2..ede3c5b 100644
   */
  fun Modifier.pagerGestureOverride(
      pagerState: PagerState,
-@@ -165,10 +169,12 @@ fun Modifier.pagerGestureOverride(
+@@ -169,10 +173,12 @@
      mode: PagerInterceptionMode = PagerInterceptionMode.CrossAxis,
      enabled: Boolean = true,
      onTriggered: (() -> Unit)? = null,
@@ -63,7 +48,7 @@ index a5d83d2..ede3c5b 100644
          } else {
              this
          }
-@@ -185,22 +191,28 @@ fun Modifier.pagerGestureOverride(
+@@ -189,22 +195,28 @@
      mode: Int,
      enabled: Boolean = true,
      onTriggered: (() -> Unit)? = null,
@@ -94,7 +79,7 @@ index a5d83d2..ede3c5b 100644
      }
  
      override fun InspectorInfo.inspectableProperties() {
-@@ -213,11 +225,13 @@ private data class PagerPageGestureElement(
+@@ -217,12 +229,14 @@
  private class PagerPageGestureNode(
      private var pagerState: PagerState,
      private var onIntercepted: (() -> Unit)?,
@@ -102,14 +87,15 @@ index a5d83d2..ede3c5b 100644
 +    private var isVerticalOverscrollInProgress: (() -> Boolean)?,
  ) : DelegatingNode(),
      CompositionLocalConsumerModifierNode,
-     PointerInputModifierNode {
+     PointerInputModifierNode,
+     SemanticsModifierNode {
  
 -    private val motion = PagerPageMotion(pagerState, onIntercepted)
 +    private val motion = PagerPageMotion(pagerState, onIntercepted, snapAnimationSpec)
      private val childMotion = PagerChildMotionConnection()
  
      init {
-@@ -259,7 +273,7 @@ private class PagerPageGestureNode(
+@@ -270,7 +284,7 @@
      private fun childMotionAt(position: Offset): PagerChildMotion {
          if (childMotion.direction == Orientation.Horizontal) return PagerChildMotion.Horizontal
          val coordinates = requireLayoutCoordinates()
@@ -118,7 +104,7 @@ index a5d83d2..ede3c5b 100644
          var horizontal = false
          traverseDescendants(OverscrollMotionNode.Key) { descendant ->
              if (descendant is OverscrollMotionNode &&
-@@ -305,18 +319,19 @@ private class PagerPageGestureNode(
+@@ -316,18 +330,19 @@
          dragNode.onCancelPointerInput()
      }
  
@@ -141,7 +127,7 @@ index a5d83d2..ede3c5b 100644
          }
          refreshEnvironment()
      }
-@@ -386,6 +401,9 @@ private class PagerPageTakeoverNode(
+@@ -397,6 +412,9 @@
          val change = pointerEvent.changes.fastFirstOrNull { it.id == tracked } ?: return
          velocityTracker.addPointerInputChange(change)
          if (!change.pressed) {
@@ -151,7 +137,7 @@ index a5d83d2..ede3c5b 100644
              val replacement = pointerEvent.changes.fastFirstOrNull { it.pressed && it.type != PointerType.Mouse }
              if (replacement != null) {
                  pointerId = replacement.id
-@@ -517,6 +535,7 @@ private class PagerChildMotionConnection : NestedScrollConnection {
+@@ -528,6 +546,7 @@
  private class PagerPageMotion(
      private var pagerState: PagerState,
      private var onIntercepted: (() -> Unit)?,
@@ -159,7 +145,7 @@ index a5d83d2..ede3c5b 100644
  ) {
      private var settleJob: Job? = null
      private var takeoverJob: Job? = null
-@@ -530,9 +549,10 @@ private class PagerPageMotion(
+@@ -541,9 +560,10 @@
      var touchSlop: Float = 0f
      var directionSign: Float = -1f
  
@@ -171,7 +157,7 @@ index a5d83d2..ede3c5b 100644
      }
  
      fun cancel() {
-@@ -627,6 +647,7 @@ private class PagerPageMotion(
+@@ -648,6 +668,7 @@
  
      private suspend fun settle(state: PagerState, sign: Float, velocity: Velocity) {
          val minimum = minimumVelocity
@@ -179,24 +165,24 @@ index a5d83d2..ede3c5b 100644
          state.scroll(MutatePriority.Default) {
              val position = state.currentPage + state.currentPageOffsetFraction
              val signedVelocity = velocity.x * sign
-@@ -635,7 +656,7 @@ private class PagerPageMotion(
+@@ -656,7 +677,7 @@
                  signedVelocity < -minimum -> floor(position).toInt()
                  else -> position.fastRoundToInt()
              }
 -            state.animateToPage(this, target, signedVelocity)
+-        }
+-    }
+-}
 +            state.animateToPage(this, target, signedVelocity, animationSpec)
-         }
-     }
- }
-diff --git a/miuix-ui/src/desktopTest/kotlin/top/yukonga/miuix/kmp/utils/PagerGestureContractTest.kt b/miuix-ui/src/desktopTest/kotlin/top/yukonga/miuix/kmp/utils/PagerGestureContractTest.kt
-index 6848d5b..f4bbb18 100644
++        }
++    }
++}
 --- a/miuix-ui/src/desktopTest/kotlin/top/yukonga/miuix/kmp/utils/PagerGestureContractTest.kt
 +++ b/miuix-ui/src/desktopTest/kotlin/top/yukonga/miuix/kmp/utils/PagerGestureContractTest.kt
-@@ -375,6 +375,73 @@ class PagerGestureContractTest {
-         assertEquals(0, outerClaims)
+@@ -376,6 +376,73 @@
      }
  
-+    @Test
+     @Test
 +    fun touchReleaseUsesConfiguredAnimationSpec() = runComposeUiTest {
 +        lateinit var pager: PagerState
 +        setContent {
@@ -263,6 +249,7 @@ index 6848d5b..f4bbb18 100644
 +        assertEquals(0f, pager.currentPageOffsetFraction, 0.001f)
 +    }
 +
-     @Test
++    @Test
      fun actionCancelSettlesPartialDragWithZeroVelocity() = runComposeUiTest {
          lateinit var pager: PagerState
+         var claims = 0

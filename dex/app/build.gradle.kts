@@ -74,12 +74,12 @@ configurations.configureEach {
 }
 
 dependencies {
-    implementation("org.lsposed.hiddenapibypass:hiddenapibypass:6.2-4efc64fc-SNAPSHOT")
+    implementation("org.lsposed.hiddenapibypass:hiddenapibypass:6.2-bb0757cb-SNAPSHOT")
     testImplementation(libs.junit)
     implementation(libs.refine.runtime)
     implementation(libs.gson)
 
-    compileOnly("com.google.errorprone:error_prone_annotations:2.53.0")
+    compileOnly("com.google.errorprone:error_prone_annotations:2.54.0")
     compileOnly("androidx.annotation:annotation:1.11.0")
     compileOnly(project(":hiddenapi"))
 }
@@ -90,9 +90,9 @@ kotlin { compilerOptions { jvmTarget.set(org.jetbrains.kotlin.gradle.dsl.JvmTarg
 dependencies { constraints {
  implementation("androidx.annotation:annotation:1.11.0")
  implementation("androidx.annotation:annotation-jvm:1.11.0")
- implementation("com.google.code.gson:gson:2.15.1-d9b5079e-SNAPSHOT")
- implementation("com.google.errorprone:error_prone_annotations:2.53.0")
+ implementation("com.google.code.gson:gson:2.15.1-b222bd63-SNAPSHOT")
+ implementation("com.google.errorprone:error_prone_annotations:2.54.0")
  implementation("org.jetbrains.kotlin:kotlin-stdlib:2.5.0")
  implementation("org.jetbrains:annotations:26.1.0")
- implementation("org.lsposed.hiddenapibypass:hiddenapibypass:6.2-4efc64fc-SNAPSHOT")
+ implementation("org.lsposed.hiddenapibypass:hiddenapibypass:6.2-bb0757cb-SNAPSHOT")
 } }

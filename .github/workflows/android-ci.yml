@@ -41,7 +41,7 @@ jobs:
       - name: Check shared OpenCC profiles
         run: python ci/test_opencc_profiles.py
       - name: Check literal configuration language preservation
-        run: python ci/test_language.py
+        run: python tests/native_language_test.py
       - name: Check discovery credentials across share selection
         run: python ci/test_discovery_credentials.py
       - name: Check capacity display rounding
@@ -50,7 +50,7 @@ jobs:
         run: python ci/test_timeline_paths.py
       - name: Check release signing continuity
         run: python ci/test_release_signing.py
-      - name: Check shell menu mode dispatch
+      - name: Check native menu mode dispatch
         run: python tests/web_menu_mode_test.py
 
   android-build:

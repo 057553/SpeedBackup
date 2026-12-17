@@ -1,5 +1,4 @@
-#[path = "../web_language_map.rs"]
-mod output_language;
+use crate::speedscan::terminal_text;
 // filewatch.rs - faithful Rust port of c/filewatch.c
 // Minimal inotify event waiter for Android/Linux.
 // Ported 1:1 against c/filewatch.c behavior: same exit codes, same stdout/stderr
@@ -112,7 +111,10 @@ fn open_inotify() -> c_int {
     if fd2 >= 0 {
         unsafe {
             fcntl(fd2, F_SETFD, FD_CLOEXEC);
-            if fcntl(fd2, 4, 0o4000) < 0 { close(fd2); return -1; }
+            if fcntl(fd2, 4, 0o4000) < 0 {
+                close(fd2);
+                return -1;
+            }
         }
     }
     fd2
@@ -277,9 +279,16 @@ fn wait_exists(path: &str) -> i32 {
             return 130;
         }
         match speedbackup_native_rs::signal_wait::readable(fd, &G_STOP) {
-            Ok(true) => {},
-            Ok(false) => { unsafe { close(fd) }; return 130; },
-            Err(e) => { eprintln!("filewatch: wait: {}", e); unsafe { close(fd) }; return 1; },
+            Ok(true) => {}
+            Ok(false) => {
+                unsafe { close(fd) };
+                return 130;
+            }
+            Err(e) => {
+                eprintln!("filewatch: wait: {}", e);
+                unsafe { close(fd) };
+                return 1;
+            }
         }
         let received = unsafe { read(fd, buffer.as_mut_ptr() as *mut c_void, buffer.len()) };
         if received < 0 {
@@ -297,9 +306,14 @@ fn wait_exists(path: &str) -> i32 {
         let mut offset = 0usize;
         const HDR: usize = 16; // struct inotify_event header: wd,mask,cookie,len (4 x u32/i32)
         while offset + HDR <= received {
-            let mask_val = u32::from_ne_bytes(buffer[offset + 4..offset + 8].try_into().unwrap());
-            let len_val =
-                u32::from_ne_bytes(buffer[offset + 12..offset + 16].try_into().unwrap()) as usize;
+            let mask_val = u32::from_ne_bytes({
+                let bytes = &buffer[offset + 4..offset + 8];
+                std::array::from_fn(|index| bytes[index])
+            });
+            let len_val = u32::from_ne_bytes({
+                let bytes = &buffer[offset + 12..offset + 16];
+                std::array::from_fn(|index| bytes[index])
+            }) as usize;
             let record_size = HDR + len_val;
             if record_size == 0 || offset + record_size > received {
                 eprintln!("filewatch: malformed inotify event");
@@ -313,7 +327,8 @@ fn wait_exists(path: &str) -> i32 {
             }
             if mask_val & IN_Q_OVERFLOW != 0 && path_exists(path) {
                 println!("EXISTS path={}", path);
-                unsafe { close(fd) }; return 0;
+                unsafe { close(fd) };
+                return 0;
             }
             if len_val > 0 {
                 let name_bytes = &buffer[offset + HDR..offset + HDR + len_val];
@@ -375,9 +390,16 @@ fn watch_path(path: &str, once: bool) -> i32 {
             return 130;
         }
         match speedbackup_native_rs::signal_wait::readable(fd, &G_STOP) {
-            Ok(true) => {},
-            Ok(false) => { unsafe { close(fd) }; return 130; },
-            Err(e) => { eprintln!("filewatch: wait: {}", e); unsafe { close(fd) }; return 1; },
+            Ok(true) => {}
+            Ok(false) => {
+                unsafe { close(fd) };
+                return 130;
+            }
+            Err(e) => {
+                eprintln!("filewatch: wait: {}", e);
+                unsafe { close(fd) };
+                return 1;
+            }
         }
         let received = unsafe { read(fd, buffer.as_mut_ptr() as *mut c_void, buffer.len()) };
         if received < 0 {
@@ -395,11 +417,18 @@ fn watch_path(path: &str, once: bool) -> i32 {
         let mut offset = 0usize;
         const HDR: usize = 16;
         while offset + HDR <= received {
-            let mask_val = u32::from_ne_bytes(buffer[offset + 4..offset + 8].try_into().unwrap());
-            let cookie_val =
-                u32::from_ne_bytes(buffer[offset + 8..offset + 12].try_into().unwrap());
-            let len_val =
-                u32::from_ne_bytes(buffer[offset + 12..offset + 16].try_into().unwrap()) as usize;
+            let mask_val = u32::from_ne_bytes({
+                let bytes = &buffer[offset + 4..offset + 8];
+                std::array::from_fn(|index| bytes[index])
+            });
+            let cookie_val = u32::from_ne_bytes({
+                let bytes = &buffer[offset + 8..offset + 12];
+                std::array::from_fn(|index| bytes[index])
+            });
+            let len_val = u32::from_ne_bytes({
+                let bytes = &buffer[offset + 12..offset + 16];
+                std::array::from_fn(|index| bytes[index])
+            }) as usize;
             let record_size = HDR + len_val;
             if record_size == 0 || offset + record_size > received {
                 eprintln!("filewatch: malformed inotify event");
@@ -434,14 +463,23 @@ fn watch_path(path: &str, once: bool) -> i32 {
 }
 
 fn print_help(program: &str) {
-    println!("{}", output_language::text("用法:"));
+    println!("{}", terminal_text("用法:"));
     println!("  {} --wait-exists PATH", program);
     println!("  {} --once PATH", program);
     println!("  {} PATH", program);
     println!();
-    println!("{}", output_language::text("--wait-exists：檔案已存在就立即成功，否則阻塞等待建立/移入。"));
-    println!("{}", output_language::text("--once：等待指定檔案或目錄的第一個 inotify 事件後退出。"));
-    println!("{}", output_language::text("無選項：持續輸出指定檔案或目錄的事件。"));
+    println!(
+        "{}",
+        terminal_text("--wait-exists：檔案已存在就立即成功，否則阻塞等待建立/移入。")
+    );
+    println!(
+        "{}",
+        terminal_text("--once：等待指定檔案或目錄的第一個 inotify 事件後退出。")
+    );
+    println!(
+        "{}",
+        terminal_text("無選項：持續輸出指定檔案或目錄的事件。")
+    );
 }
 
 pub(crate) fn run() {
@@ -471,5 +509,5 @@ pub(crate) fn run() {
         print_help(argv0);
         2
     };
-    std::process::exit(rc);
+    std::process::exit(crate::output_status(rc));
 }

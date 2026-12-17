@@ -111,7 +111,7 @@ final class OpenCcPhraseData {
     source += ''.join('        "' + chunk + '",\n' for chunk in chunks)
     source += '    };\n}\n'
     rust_bin = ROOT / 'rust/src/opencc_phrases.zlib'
-    rust_tables = ROOT / 'rust/src/opencc_tables.rs'
+    rust_tables = ROOT / 'rust/src/ui/opencc_tables.rs'
     compressed_bytes = base64.b64decode(packed)
     def rust_row(values):
         return '&[' + ', '.join(map(str, values)) + ']'

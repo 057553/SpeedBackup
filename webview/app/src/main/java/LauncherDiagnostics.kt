@@ -39,16 +39,53 @@ internal object LauncherDiagnostics {
     fun attempt(context:Context,complete:(File?,String)->Unit)=Attempt(context.applicationContext,complete)
     private fun process(command:List<String>,directory:File,name:String,seconds:Long):Int {
         val out=File(directory,"$name.out");val err=File(directory,"$name.err")
-        val child=ProcessBuilder(command).redirectOutput(out).redirectError(err).start()
-        val end=System.nanoTime()+TimeUnit.SECONDS.toNanos(seconds)
-        try {
-            while(!child.waitFor(100,TimeUnit.MILLISECONDS)) {
-                check(System.nanoTime()<end){"diagnostic process timeout"}
-                check(out.length()<=32L*1024*1024&&err.length()<=65536){"diagnostic size limit"}
+        val child = ProcessBuilder(command).start()
+        val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(seconds)
+        val failure = java.util.concurrent.atomic.AtomicReference<Throwable?>()
+        val drained = java.util.concurrent.CountDownLatch(2)
+        fun drain(input:java.io.InputStream, target:File, limit:Long) {
+            kotlin.concurrent.thread(isDaemon=true,name="diagnostic-${target.extension}") {
+                try {
+                    input.use { source ->
+                        target.outputStream().use { sink ->
+                            val buffer = ByteArray(16 * 1024)
+                            var remaining = limit
+                            while(true) {
+                                val size = source.read(buffer,0,minOf(buffer.size.toLong(),remaining+1).toInt())
+                                if(size < 0) break
+                                check(size <= remaining) { "diagnostic size limit" }
+                                sink.write(buffer,0,size)
+                                remaining -= size
+                            }
+                        }
+                    }
+                } catch (error:Throwable) {
+                    if(failure.compareAndSet(null,error)) child.destroyForcibly()
+                } finally {
+                    drained.countDown()
+                }
             }
-            check(out.length()<=32L*1024*1024&&err.length()<=65536){"diagnostic size limit"}
+        }
+        try {
+            child.outputStream.close()
+            drain(child.inputStream,out,32L*1024*1024)
+            drain(child.errorStream,err,65536L)
+            val exited = child.waitFor(seconds,TimeUnit.SECONDS)
+            failure.get()?.let { throw it }
+            check(exited) { "diagnostic process timeout" }
+            // A descendant retaining a pipe cannot extend the original deadline.
+            check(drained.await((deadline-System.nanoTime()).coerceAtLeast(0L),TimeUnit.NANOSECONDS)) {
+                "diagnostic process timeout"
+            }
+            failure.get()?.let { throw it }
             return child.exitValue()
-        }finally{if(child.isAlive)child.destroyForcibly()}
+        } finally {
+            if(child.isAlive) child.destroyForcibly()
+            if(drained.count != 0L) {
+                runCatching { child.inputStream.close() }
+                runCatching { child.errorStream.close() }
+            }
+        }
     }
     private fun capture(context:Context,reason:String,exit:Int?,root:Boolean,details:String):File {
         require(reason in setOf("launcher_home_missing","launcher_timeout","launcher_exit_failed","launcher_root_unavailable","launcher_entry_unregistered"))
@@ -66,18 +103,7 @@ internal object LauncherDiagnostics {
             val hostUser = android.os.Process.myUid() / 100000
             val apk = context.applicationInfo.sourceDir
             require(apk.matches(Regex("/data/app/[a-zA-Z0-9_./~=+-]+/base[.]apk")))
-            val command = """
-                set -eu
-                umask 077
-                export SPEEDBACKUP_HOST_USER=$hostUser
-                stage=$(mktemp -d /data/local/tmp/sb-launch-diag.XXXXXXXX)
-                trap 'rm -rf "${'$'}stage"' EXIT
-                apk='$apk'
-                ${backendUnzip("stage", "assets/backend/tools/speednative")}
-                native="${'$'}stage/assets/backend/tools/speednative"
-                chmod 700 "${'$'}native"
-                "${'$'}native" speedscan startup-diagnostics $reason --stream
-            """.trimIndent()
+            val command = bootstrap(apk,hostUser) + " diagnose " + reason
             try {
                 val transport=process(listOf("su","-c",command),directory,"native",40)
                 val result=File(directory,"native.err").readText().lineSequence().lastOrNull{it.matches(Regex("SPEEDBACKUP_DIAGNOSTIC_EXIT=[0-9]{1,3}"))}

@@ -129,7 +129,9 @@ public final class WifiConnectionWatch {
             NetworkCapabilities cap=connectivity.getNetworkCapabilities(network);android.net.LinkProperties properties=connectivity.getLinkProperties(network);
             if(cap==null||properties==null||properties.getInterfaceName()==null){networksKnown=false;continue;}
             String kind=cap.hasTransport(NetworkCapabilities.TRANSPORT_VPN)?"vpn":cap.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)?"wifi":cap.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET)?"ethernet":cap.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR)?"cellular":"network";
-            links.put(new JSONObject().put("interface",properties.getInterfaceName()).put("kind",kind));
+            JSONObject link=new JSONObject().put("interface",properties.getInterfaceName()).put("kind",kind);
+            if ("wifi".equals(kind)) link.put("networkHandle",network.getNetworkHandle());
+            links.put(link);
         }catch(Exception | LinkageError ignored){networksKnown=false;}
         org.json.JSONArray sharing=new org.json.JSONArray();
         java.util.Map<String,Integer> all=new java.util.TreeMap<>(localOnly);all.putAll(tethered);
@@ -167,27 +169,50 @@ public final class WifiConnectionWatch {
     }
     // Optional driver query, only on Android events. No scans, timers or bundled iw.
     // Match the current primary frequency; never use a different MLO link's width.
-    private String driverWidth(WifiInfo info) {
+    private String iw(String name,String command) {
         Process process=null;
         try {
             if(!new File("/system/bin/iw").canExecute())return "";
-            String name=connectedInterface(info);if(name.isEmpty())return "";
-            process=new ProcessBuilder("/system/bin/iw","dev",name,"info").redirectErrorStream(true).start();
+            if(name.isEmpty())return "";
+            ProcessBuilder builder=new ProcessBuilder("/system/bin/iw","dev",name,command);
+            process=builder.redirectErrorStream(true).start();
             if(!process.waitFor(1,java.util.concurrent.TimeUnit.SECONDS)||process.exitValue()!=0)return "";
             byte[] buffer=new byte[16385];int size=0,n;
             try(java.io.InputStream stream=process.getInputStream()) {
                 while(size<buffer.length&&(n=stream.read(buffer,size,buffer.length-size))>0)size+=n;
             }
             if(size==buffer.length)return "";
-            java.util.regex.Matcher match=CHANNEL_WIDTH.matcher(new String(buffer,0,size,StandardCharsets.UTF_8));
-            String result="";
-            while(match.find())if(Integer.parseInt(match.group(1))==info.getFrequency()) {
-                if(!result.isEmpty()&&!result.equals(match.group(2)))return "";
-                result=match.group(2);
-            }
-            return result;
+            return new String(buffer,0,size,StandardCharsets.UTF_8);
         } catch(Exception | LinkageError ignored) {return "";}
         finally {if(process!=null&&process.isAlive())process.destroyForcibly();}
+    }
+    private static final java.util.regex.Pattern ASSOCIATION=java.util.regex.Pattern.compile("(?im)^Connected to ([0-9a-f]{2}(?::[0-9a-f]{2}){5})\\s");
+    private static final java.util.regex.Pattern LINK_FREQUENCY=java.util.regex.Pattern.compile("(?m)^\\s*freq:\\s*(\\d+)\\s*$");
+    private static final java.util.regex.Pattern LINK_RATE=java.util.regex.Pattern.compile("(?m)^\\s*(tx|rx) bitrate:[^\\r\\n]*?\\s(20|40|80|160|320|80\\+80)\\s*MHz\\b");
+    // Some Pie drivers include width only in the TX line. Read explicit
+    // widths from this association only, never infer them from Mbps or
+    // combine a station dump with a potentially different peer.
+    static String rateWidth(String link,int frequency) {
+        java.util.regex.Matcher freq=LINK_FREQUENCY.matcher(link);
+        if(frequency<=0||!freq.find()||!Integer.toString(frequency).equals(freq.group(1))||freq.find())return "";
+        java.util.regex.Matcher peer=ASSOCIATION.matcher(link);
+        if(!peer.find()||peer.find())return "";
+        java.util.regex.Matcher rate=LINK_RATE.matcher(link);
+        String width="";
+        while(rate.find()) {
+            if(!width.isEmpty()&&!width.equals(rate.group(2)))return "";
+            width=rate.group(2);
+        }
+        return width;
+    }
+    private String driverWidth(WifiInfo info,String name) {
+        java.util.regex.Matcher match=CHANNEL_WIDTH.matcher(iw(name,"info"));
+        String result="";
+        while(match.find())if(Integer.toString(info.getFrequency()).equals(match.group(1))) {
+            if(!result.isEmpty()&&!result.equals(match.group(2)))return "";
+            result=match.group(2);
+        }
+        return result;
     }
     private void publish(JSONObject value) {
         try {
@@ -243,20 +268,33 @@ public final class WifiConnectionWatch {
             if(frequency>0)value.put("frequencyMhz",frequency);
             if(rssi>-127&&rssi<=0)value.put("rssiDbm",rssi);
             if(Build.VERSION.SDK_INT>=30)try { value.put("wifiStandard",info.getWifiStandard()); } catch(Exception ignored) { }
-            String linkWidth=driverWidth(info);
+            String name=connectedInterface(info);
+            if(!name.isEmpty())value.put("linkInterface",name);
+            String linkWidth=driverWidth(info,name);
             if(!linkWidth.isEmpty())value.put("linkWidthMhz",linkWidth);
+            else if(Build.VERSION.SDK_INT<=29 && frequency>0 && !name.isEmpty()) {
+                String rate=rateWidth(iw(name,"link"),frequency);
+                if(!rate.isEmpty())value.put("rateWidthMhz",rate);
+            }
             // ScanResult describes the AP's advertised width, not negotiated link speed.
             // Only match the associated BSSID/frequency, never guess by SSID.
             try {
                 String bssid=info.getBSSID();
-                if(bssid!=null&&!"02:00:00:00:00:00".equals(bssid))for(ScanResult scan:wifi.getScanResults()) {
-                    long age=SystemClock.elapsedRealtime()-scan.timestamp/1000;
-                    if(bssid.equalsIgnoreCase(scan.BSSID)&&scan.frequency==frequency&&age>=0&&age<=120000) {
+                long newest=-1;
+                long now=SystemClock.elapsedRealtime();
+                if(frequency>0&&bssid!=null&&bssid.matches("(?i)[0-9a-f]{2}(:[0-9a-f]{2}){5}")&&
+                        !"02:00:00:00:00:00".equals(bssid)&&!"00:00:00:00:00:00".equals(bssid))
+                    for(ScanResult scan:wifi.getScanResults()) {
+                        if(scan==null||!bssid.equalsIgnoreCase(scan.BSSID)||scan.frequency!=frequency||
+                                scan.timestamp<=0||scan.timestamp<=newest)continue;
+                        long age=now-scan.timestamp/1000;
+                        if(age<0||age>3600000)continue;
                         String bandwidth=width(scan.channelWidth);
-                        if(!bandwidth.isEmpty())value.put("widthMhz",bandwidth).put("widthSource","ap");
-                        break;
+                        if(bandwidth.isEmpty())continue;
+                        newest=scan.timestamp;
+                        // Never turn an older AP advertisement into a live link measurement.
+                        value.put("widthMhz",bandwidth).put("widthSource",age<=120000?"ap":"ap_cached");
                     }
-                }
             } catch(Exception | LinkageError ignored) { }
         } catch(Exception | LinkageError error) {
             failure("updateError",error);

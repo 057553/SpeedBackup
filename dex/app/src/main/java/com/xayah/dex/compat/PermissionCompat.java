@@ -51,10 +51,10 @@ public final class PermissionCompat {
         }
         try {
             HiddenApiReflection.invokeFlexible(packageManager, "updatePermissionFlags",
-                    packageName, permissionName, mask, values, false, userId);
+                    permissionName, packageName, mask, values, false, userId);
         } catch (Throwable second) {
             if (second != firstFailure) second.addSuppressed(firstFailure);
-            CompatDebug.throwable("updatePermissionFlags(pkg,perm,mask,values,false,userId) " + packageName + " " + permissionName, second);
+            CompatDebug.throwable("updatePermissionFlags(perm,pkg,mask,values,false,userId) " + packageName + " " + permissionName, second);
             if (second instanceof Exception) {
                 throw (Exception) second;
             }

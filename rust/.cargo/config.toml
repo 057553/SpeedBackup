@@ -1,9 +1,9 @@
 [source.crates-io]
 replace-with = "vendored-sources"
 
-[source."git+https://github.com/BurntSushi/memchr?rev=bd6068c30e9074a90c285e47912fa0b047d07597"]
+[source."git+https://github.com/BurntSushi/memchr?rev=9a179612d1a534ccd33546b9b21b44cc4ab3dfa6"]
 git = "https://github.com/BurntSushi/memchr"
-rev = "bd6068c30e9074a90c285e47912fa0b047d07597"
+rev = "9a179612d1a534ccd33546b9b21b44cc4ab3dfa6"
 replace-with = "vendored-sources"
 
 [source."git+https://github.com/bluss/scopeguard?rev=bb988222848d39b0b9037b29da3a3a1eb05ebf4b"]
@@ -16,9 +16,9 @@ git = "https://github.com/dtolnay/itoa"
 rev = "9339ca99a43c550b5ee36e2afe524d1c90413461"
 replace-with = "vendored-sources"
 
-[source."git+https://github.com/dtolnay/proc-macro2?rev=3bb0ff897740ffc1e54ac6afb155bf7a58fc2f0d"]
+[source."git+https://github.com/dtolnay/proc-macro2?rev=d1de9ba2366bdf35f2959ac7cc478fe5bfb556b7"]
 git = "https://github.com/dtolnay/proc-macro2"
-rev = "3bb0ff897740ffc1e54ac6afb155bf7a58fc2f0d"
+rev = "d1de9ba2366bdf35f2959ac7cc478fe5bfb556b7"
 replace-with = "vendored-sources"
 
 [source."git+https://github.com/dtolnay/quote?rev=ce5be8628e876aae92a8fd6dcaa30ed3957450bf"]
@@ -26,14 +26,14 @@ git = "https://github.com/dtolnay/quote"
 rev = "ce5be8628e876aae92a8fd6dcaa30ed3957450bf"
 replace-with = "vendored-sources"
 
-[source."git+https://github.com/dtolnay/syn?rev=0e5da63adb976a8b6abe9aa23c20b2eac43af239"]
+[source."git+https://github.com/dtolnay/syn?rev=e5a358030b0a125d0e9a60daf305a596ee37eeb5"]
 git = "https://github.com/dtolnay/syn"
-rev = "0e5da63adb976a8b6abe9aa23c20b2eac43af239"
+rev = "e5a358030b0a125d0e9a60daf305a596ee37eeb5"
 replace-with = "vendored-sources"
 
-[source."git+https://github.com/dtolnay/unicode-ident?rev=28018f288934fa6be60a6e791e071b7a7195643e"]
+[source."git+https://github.com/dtolnay/unicode-ident?rev=af52e0d5559b264be031e00755ce1f98847501d1"]
 git = "https://github.com/dtolnay/unicode-ident"
-rev = "28018f288934fa6be60a6e791e071b7a7195643e"
+rev = "af52e0d5559b264be031e00755ce1f98847501d1"
 replace-with = "vendored-sources"
 
 [source."git+https://github.com/dtolnay/zmij?rev=35355256734db2c69a19aba4cae98c7fd8e14adf"]
@@ -41,19 +41,19 @@ git = "https://github.com/dtolnay/zmij"
 rev = "35355256734db2c69a19aba4cae98c7fd8e14adf"
 replace-with = "vendored-sources"
 
-[source."git+https://github.com/keepsimple1/mdns-sd?rev=0328e7387b9111441bd9f7cafdba068e425f791f"]
+[source."git+https://github.com/keepsimple1/mdns-sd?rev=17963990e248884ba8b5f7707f96e46cada59632"]
 git = "https://github.com/keepsimple1/mdns-sd"
-rev = "0328e7387b9111441bd9f7cafdba068e425f791f"
+rev = "17963990e248884ba8b5f7707f96e46cada59632"
 replace-with = "vendored-sources"
 
-[source."git+https://github.com/messense/if-addrs?rev=69a4c62714d93dec5c694d4762b5f266a5a65b8d"]
+[source."git+https://github.com/messense/if-addrs?rev=268d48cb912c9bf62ed7f7cb9e7a91af57dc5c73"]
 git = "https://github.com/messense/if-addrs"
-rev = "69a4c62714d93dec5c694d4762b5f266a5a65b8d"
+rev = "268d48cb912c9bf62ed7f7cb9e7a91af57dc5c73"
 replace-with = "vendored-sources"
 
-[source."git+https://github.com/pixsper/socket-pktinfo?rev=c6e67877f079411bb1de395b2843a12ddc6f555b"]
+[source."git+https://github.com/pixsper/socket-pktinfo?rev=a9a355af64c84a5d00c7661de442b147d8324e25"]
 git = "https://github.com/pixsper/socket-pktinfo"
-rev = "c6e67877f079411bb1de395b2843a12ddc6f555b"
+rev = "a9a355af64c84a5d00c7661de442b147d8324e25"
 replace-with = "vendored-sources"
 
 [source."git+https://github.com/rust-lang/libc?rev=50654291e5983661bda8261b57225f06787df6a6"]
@@ -61,34 +61,34 @@ git = "https://github.com/rust-lang/libc"
 rev = "50654291e5983661bda8261b57225f06787df6a6"
 replace-with = "vendored-sources"
 
-[source."git+https://github.com/rust-lang/log?rev=75fcb86da1cce3b9476c58c911482ec43ec235f4"]
+[source."git+https://github.com/rust-lang/log?rev=38d4dd42bac93ebca745e1d5e935205275ae8861"]
 git = "https://github.com/rust-lang/log"
-rev = "75fcb86da1cce3b9476c58c911482ec43ec235f4"
+rev = "38d4dd42bac93ebca745e1d5e935205275ae8861"
 replace-with = "vendored-sources"
 
-[source."git+https://github.com/rust-lang/socket2?rev=7934914a2347fcd08b4470618697a5f55ddb953a"]
+[source."git+https://github.com/rust-lang/socket2?rev=a4aa6a5e7bb747cd27d4a323f343749965c632d6"]
 git = "https://github.com/rust-lang/socket2"
-rev = "7934914a2347fcd08b4470618697a5f55ddb953a"
+rev = "a4aa6a5e7bb747cd27d4a323f343749965c632d6"
 replace-with = "vendored-sources"
 
-[source."git+https://github.com/serde-rs/json?rev=f51fa15a7015c7d02817a46d2db44c899a0016e8"]
+[source."git+https://github.com/serde-rs/json?rev=fb0e0849a5f39efdf2847519d762fd130ec9f290"]
 git = "https://github.com/serde-rs/json"
-rev = "f51fa15a7015c7d02817a46d2db44c899a0016e8"
+rev = "fb0e0849a5f39efdf2847519d762fd130ec9f290"
 replace-with = "vendored-sources"
 
-[source."git+https://github.com/serde-rs/serde?rev=5be4690236e16d8a16d80f76703e59091ac3be2e"]
+[source."git+https://github.com/serde-rs/serde?rev=0233d417233589e5429d6235cacdb93d738d543a"]
 git = "https://github.com/serde-rs/serde"
-rev = "5be4690236e16d8a16d80f76703e59091ac3be2e"
+rev = "0233d417233589e5429d6235cacdb93d738d543a"
 replace-with = "vendored-sources"
 
-[source."git+https://github.com/smol-rs/fastrand?rev=7a1cc2c69ebde6cb3442809213db3fe19a2cb0ba"]
+[source."git+https://github.com/smol-rs/fastrand?rev=3ec0158cfee9bba43dccd3132fa07f1388f6b6cd"]
 git = "https://github.com/smol-rs/fastrand"
-rev = "7a1cc2c69ebde6cb3442809213db3fe19a2cb0ba"
+rev = "3ec0158cfee9bba43dccd3132fa07f1388f6b6cd"
 replace-with = "vendored-sources"
 
-[source."git+https://github.com/tokio-rs/mio?rev=101e5b7c92b1b5f8abc0ba3eb81b264943e13e37"]
+[source."git+https://github.com/tokio-rs/mio?rev=b6b7167781c1e6627d68896793782ed19d4064fe"]
 git = "https://github.com/tokio-rs/mio"
-rev = "101e5b7c92b1b5f8abc0ba3eb81b264943e13e37"
+rev = "b6b7167781c1e6627d68896793782ed19d4064fe"
 replace-with = "vendored-sources"
 
 [source."git+https://github.com/zesterer/flume?rev=aa0e9dc3ee0134799fb2ad4b5ca60a34d2660359"]

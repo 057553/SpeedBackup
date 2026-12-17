@@ -4652,14 +4652,6 @@ final class DeviceModelDb {
         return new Match(e, src, "prefix_" + field, e.modelKey, field);
     }
 
-    private static String join(String a, String b) {
-        String left = a == null ? "" : a.trim();
-        String right = b == null ? "" : b.trim();
-        if (left.isEmpty()) return right;
-        if (right.isEmpty()) return left;
-        return left + " " + right;
-    }
-
     static String normalize(String raw) {
         if (raw == null) return "";
         StringBuilder out = new StringBuilder(raw.length());

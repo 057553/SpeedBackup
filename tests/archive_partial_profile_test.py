@@ -1,17 +1,16 @@
-"""Exercise the production Rust partial-profile merge and its shell admission rules."""
+"""Exercise the production Rust partial-profile merge."""
 from pathlib import Path
 import os
-import shutil
 import subprocess
 import tempfile
 import unittest
 
-from archive_attempt_test import ROOT, function
+from archive_attempt_test import ROOT
 
 
 class PartialProfileTest(unittest.TestCase):
     def test_partial_profile(self):
-        src = (ROOT / 'rust/src/profile.rs').read_text(encoding='utf-8')
+        src = (ROOT / 'rust/src/storage/profile.rs').read_text(encoding='utf-8')
         # Compile the real ordered JSON representation and pure merge with the
         # host rustc. Android libc and the Android applet binary are not required.
         value = src[src.index('#[derive(Clone, Debug)]'):src.index('#[path = "json_parse.rs"]')]
@@ -59,33 +58,6 @@ fn main() {
             source.write_text(value + methods + merge + checks, encoding='utf-8')
             subprocess.run(['rustc', '--edition', '2021', '-A', 'dead_code', str(source), '-o', str(exe)], check=True)
             subprocess.run([str(exe)], check=True)
-
-    def test_shell_requires_known_seed_and_only_guard_failures(self):
-        bash = shutil.which('bash') or str(Path(os.environ.get('ProgramFiles', '')) / 'Git/bin/bash.exe')
-        harness = r'''
-set -eu
-TMPDIR=$PWD; _APP_CONFIRMED_FIELDS=' apk user_de'; _APP_GUARD_REJECTIONS=1
-_backup_guard_invalid() { return 1; }; _remote_stream_fatal_active() { return 1; }; _speed_debug_log() { :; }
-
-_appdetails_bundle_remote_json_path() { echo seed; }; _appdetails_bundle_mark_dirty() { echo dirty >> report; }
-_speedscan_cmd() { [[ "$*" = 'profile stage-published-fields seed current Q com.q.app  apk user_de' ]]; }
-printf 'Q\n' > .stream_failed; printf ok > seed; printf ok > current; printf 'ok\n' >.appdetails_bundle_seed_state; printf 'Q\n' >.appdetails_bundle_seed_apps.lst
-_appdetails_stage_confirmed_siblings Q com.q.app current || exit 1
-[[ $(cat report) = dirty ]] || exit 2
-: > report
-_APP_PARTIAL_UNCERTAIN=1; if _appdetails_stage_confirmed_siblings Q com.q.app current; then exit 3; fi; _APP_PARTIAL_UNCERTAIN=0
-echo Q >> .stream_failed; if _appdetails_stage_confirmed_siblings Q com.q.app current; then exit 4; fi
-printf 'Q\n' > .stream_failed; echo missing > .appdetails_bundle_seed_state
-if _appdetails_stage_confirmed_siblings Q com.q.app current; then exit 5; fi
-echo ok > .appdetails_bundle_seed_state; echo Other > .appdetails_bundle_seed_apps.lst
-if _appdetails_stage_confirmed_siblings Q com.q.app current; then exit 6; fi
-echo Q > .appdetails_bundle_seed_apps.lst; SPEEDBACKUP_STOP_REQUESTED=1
-if _appdetails_stage_confirmed_siblings Q com.q.app current; then exit 7; fi
-[[ ! -s report ]] || exit 8
-'''
-        with tempfile.TemporaryDirectory() as directory:
-            subprocess.run([bash, '-s'], cwd=directory, input=(function('_appdetails_stage_confirmed_siblings') + harness).encode(), check=True)
-
 
 if __name__ == '__main__':
     unittest.main()

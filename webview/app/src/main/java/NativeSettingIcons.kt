@@ -160,7 +160,7 @@ internal val nativeSettingIconLabels=mapOf(
     "恢復簡訊紀錄" to "restore_messages",
     "恢復通話記錄" to "restore_calllogs",
     "允許安裝舊版應用" to "restore_allow_low_target_sdk",
-    "SMB／WebDAV 自動發現地址" to "remote_address_mode",
+    "自動追蹤伺服器地址" to "remote_address_mode",
     "備份設定" to "backup-settings",
     "恢復設定" to "restore-settings",
     "壁紙" to "wallpaper",
@@ -492,18 +492,6 @@ private fun supplementalMiuixIcon(name:String):ImageVector = supplementalIcons.g
 @Composable internal fun NativeSettingIcon(tint:Color?=null,enabled:Boolean=true,badgeSize:Dp=36.dp,iconSize:Dp=20.dp){
     val material=LocalNativeMaterial.current
     val key=LocalNativeSettingIcon.current
-    if (key == "smb_url" || key == "webdav_url") {
-        // Full-color protocol VectorDrawables preserve their native gradients and only honor alpha.
-        val alpha=if(enabled)1f else .4f
-        val effectiveAlpha=(if(tint!=null&&tint!=Color.Unspecified&&tint.alpha<.99f)tint.alpha else 1f)*alpha
-        val resId=if(key=="smb_url") R.drawable.ic_protocol_smb else R.drawable.ic_protocol_webdav
-        androidx.compose.foundation.Image(
-            painter=androidx.compose.ui.res.painterResource(resId),
-            contentDescription=null,
-            modifier=Modifier.size(badgeSize).graphicsLayer{ this.alpha = effectiveAlpha }
-        )
-        return
-    }
     if (key.startsWith("package:")) {
         val identity=key.removePrefix("package:")
         val user=identity.substringBefore(':').toIntOrNull() ?: -1

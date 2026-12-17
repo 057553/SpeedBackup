@@ -1,14 +1,14 @@
 {
   "gson": {
     "repository": "https://github.com/google/gson",
-    "commit": "d9b5079eaa4567219771bba6d04289cf45c7589b",
-    "version": "2.15.1-d9b5079e-SNAPSHOT",
-    "sha256": "e24dacc8bb73e2429c133ce67f12a32dff2217f11bf27121935bf8dbd7f823f3"
+    "commit": "b222bd63834fe33649c621ecf25b8b1d1f9b0640",
+    "version": "2.15.1-b222bd63-SNAPSHOT",
+    "sha256": "da23397ba4d2cbb2ef71b3c98bd063acec443ed68d036fda0928bf10f18cfd31"
   },
   "hiddenapibypass": {
     "repository": "https://github.com/LSPosed/AndroidHiddenApiBypass",
-    "commit": "4efc64fcada7df15e7b5ba068e774343b760270d",
-    "version": "6.2-4efc64fc-SNAPSHOT",
-    "sha256": "dcdbd6fc8f70d722b06700cbe30888ded5d329bc3088d3ad92deddbdc8895db3"
+    "commit": "bb0757cb80ae9daff556c2389054e82368d116f7",
+    "version": "6.2-bb0757cb-SNAPSHOT",
+    "sha256": "5d5f40dfd2874aaf8b890b8abcbb61486c2025bdd6aac4868cfa4fba914eb12c"
   }
 }

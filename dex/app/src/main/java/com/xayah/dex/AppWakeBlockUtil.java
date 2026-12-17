@@ -13,8 +13,6 @@ import java.io.File;
 import java.io.FileInputStream;
 import java.io.FileOutputStream;
 import java.io.InputStreamReader;
-import java.io.OutputStreamWriter;
-import java.io.PrintWriter;
 import java.nio.charset.StandardCharsets;
 import java.text.SimpleDateFormat;
 import java.util.Date;
@@ -24,26 +22,13 @@ import java.util.Map;
 import java.util.Properties;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
-import java.util.concurrent.atomic.AtomicInteger;
 
-/**
- * Short-window wake block for backup payloads.
- *
- * Design intent:
- * - normal: force-stop only; relies on Android stopped state and observer guard.
- * - appops: temporarily deny/ignore background AppOps, then restore.
- * - restricted: appops + standby bucket restricted, then restore.
- *
- * This deliberately avoids pm disable/hide/suspend by default. Those are hard-freeze
- * tools with launcher/cache side effects and should not be the normal backup path.
- */
+/** Recover only state persisted by older releases. New observers never apply power restrictions. */
 final class AppWakeBlockUtil {
     static final String VERSION = DexBuildInfo.VERSION;
     private static final SimpleDateFormat TS = new SimpleDateFormat("yyyy-MM-dd HH:mm:ss.SSS", Locale.US);
     private static final long PROCESS_START_MS = System.currentTimeMillis();
     private static final String PROCESS_SESSION_ID = android.os.Process.myPid() + "-" + PROCESS_START_MS;
-    private static final AtomicInteger NEXT_TOKEN = new AtomicInteger(DaemonBootstrap.tokenSeed(2000));
-    private static final Map<Integer, WakeBlockSession> SESSIONS = new HashMap<>();
     private static final String OP_RUN_IN_BACKGROUND = "RUN_IN_BACKGROUND";
     private static final String OP_RUN_ANY_IN_BACKGROUND = "RUN_ANY_IN_BACKGROUND";
     private static final String STATE_DIR = RunStateCleanup.Resource.WAKE.statePath();
@@ -53,95 +38,9 @@ final class AppWakeBlockUtil {
 
     private AppWakeBlockUtil() {}
 
-    static synchronized String start(int userId, String packageName, String mode, String logPath) {
-        return start(userId, packageName, mode, logPath, -1, "direct");
-    }
-
-    static synchronized String start(int userId, String packageName, String mode, String logPath, int ownerToken, String ownerKind) {
-        int token = NEXT_TOKEN.incrementAndGet();
-        WakeBlockSession session = new WakeBlockSession(token, userId, safePackage(packageName), normalizeMode(mode), logPath);
-        session.ownerToken = ownerToken;
-        session.ownerKind = ownerKind == null ? "" : ownerKind.trim();
-        try {
-            SESSIONS.put(token, session);
-            session.apply();
-            return "APP_WAKE_BLOCK_START_OK token=" + token
-                    + " user=" + userId
-                    + " package=" + session.packageName
-                    + " mode=" + session.mode
-                    + " ownerToken=" + ownerToken
-                    + " ownerKind=" + sanitize(session.ownerKind)
-                    + " log=" + sanitize(logPath) + "\n";
-        } catch (Throwable t) {
-            try { session.restore("start-failed"); } catch (Throwable ignored) {}
-            if (session.restored) SESSIONS.remove(token);
-            return "APP_WAKE_BLOCK_START_FAILED token=" + token
-                    + " stateRetained=" + !session.restored
-                    + " user=" + userId
-                    + " package=" + session.packageName
-                    + " mode=" + session.mode
-                    + " ownerToken=" + ownerToken
-                    + " ownerKind=" + sanitize(session.ownerKind)
-                    + " exception=" + sanitize(t.getClass().getName())
-                    + " message=" + sanitize(t.getMessage()) + "\n";
-        }
-    }
-
-    static synchronized void stopOwnedSessions() {
-        for (Integer token : new java.util.ArrayList<>(SESSIONS.keySet())) {
-            try { stop(token); } catch (Throwable ignored) { }
-        }
-    }
-
-    static synchronized String stop(int token) {
-        return stop(token, -1, "");
-    }
-
     static synchronized String stop(int token, int expectedUserId, String expectedPackageName) {
-        WakeBlockSession session = SESSIONS.get(token);
-        if (session == null) {
-            String restored = restorePersistedWakeBlockToken(token, "stop-missing-" + token, expectedUserId, expectedPackageName);
-            return new OperationResult("wake-stop", restoreDoneAndStateDeleted(restored)).token(token).appendTo("APP_WAKE_BLOCK_STOP_MISSING token=" + token
-                    + " expectedUser=" + expectedUserId
-                    + " expectedPackage=" + safePackage(expectedPackageName) + "\n"
-                    + restored);
-        }
-        String mismatch = expectedMismatch(session, expectedUserId, safePackage(expectedPackageName));
-        if (!mismatch.isEmpty()) return new OperationResult("wake-stop", false).token(token).appendTo("APP_WAKE_BLOCK_STOP_REJECTED reason=" + mismatch + " stateRetained=true\n");
-        String result = session.restore("stop-token-" + token);
-        if (session.restored) SESSIONS.remove(token);
-        return new OperationResult("wake-stop", session.restored).token(token).appendTo(result);
-    }
-
-    static synchronized String deferStopToPrimaryScope(int token, int expectedUserId, String expectedPackageName, String reason) {
-        WakeBlockSession session = SESSIONS.remove(token);
-        String expectedPkg = safePackage(expectedPackageName);
-        if (session == null) {
-            return "APP_WAKE_BLOCK_STOP_DEFER_MISSING token=" + token
-                    + " expectedUser=" + expectedUserId
-                    + " expectedPackage=" + expectedPkg
-                    + " reason=" + sanitize(reason) + "\n";
-        }
-        if (expectedUserId >= 0 && session.userId != expectedUserId) {
-            SESSIONS.put(token, session);
-            return "APP_WAKE_BLOCK_STOP_DEFER_REJECTED token=" + token
-                    + " reason=user_mismatch actualUser=" + session.userId
-                    + " expectedUser=" + expectedUserId + "\n";
-        }
-        if (!expectedPkg.isEmpty() && !expectedPkg.equals(session.packageName)) {
-            SESSIONS.put(token, session);
-            return "APP_WAKE_BLOCK_STOP_DEFER_REJECTED token=" + token
-                    + " reason=package_mismatch actualPackage=" + sanitize(session.packageName)
-                    + " expectedPackage=" + expectedPkg + "\n";
-        }
-        return "APP_WAKE_BLOCK_STOP_DEFER_TO_PRIMARY_SCOPE token=" + token
-                + " user=" + session.userId
-                + " package=" + session.packageName
-                + " mode=" + session.mode
-                + " ownerToken=" + session.ownerToken
-                + " ownerKind=" + sanitize(session.ownerKind)
-                + " reason=" + sanitize(reason)
-                + " stateDeferred=true\n";
+        String result = restorePersistedWakeBlockToken(token, "legacy-stop-" + token, expectedUserId, expectedPackageName);
+        return new OperationResult("wake-stop", restoreDoneAndStateDeleted(result)).token(token).appendTo(result);
     }
 
     static synchronized String restorePersistedWakeBlockToken(int token, String reason) {
@@ -290,43 +189,7 @@ final class AppWakeBlockUtil {
     }
 
     static synchronized String status() {
-        StringBuilder out = new StringBuilder();
-        out.append("APP_WAKE_BLOCK_STATUS total=").append(SESSIONS.size())
-                .append(" persistent=").append(countPersistentStates()).append('\n');
-        for (Map.Entry<Integer, WakeBlockSession> e : SESSIONS.entrySet()) {
-            WakeBlockSession s = e.getValue();
-            out.append("APP_WAKE_BLOCK_SESSION token=").append(e.getKey())
-                    .append(" user=").append(s.userId)
-                    .append(" package=").append(s.packageName)
-                    .append(" mode=").append(s.mode)
-                    .append(" applied=").append(s.applied)
-                    .append(" restored=").append(s.restored)
-                    .append('\n');
-        }
-        return out.toString();
-    }
-
-    static String hold(int userId, String packageName, long durationMs, String mode, String logPath) {
-        int token = NEXT_TOKEN.incrementAndGet();
-        WakeBlockSession session = new WakeBlockSession(token, userId, safePackage(packageName), normalizeMode(mode), logPath);
-        StringBuilder out = new StringBuilder();
-        try {
-            session.apply();
-            out.append("APP_WAKE_BLOCK_HOLD_OK token=").append(token)
-                    .append(" user=").append(userId)
-                    .append(" package=").append(session.packageName)
-                    .append(" mode=").append(session.mode)
-                    .append(" durationMs=").append(Math.max(1000L, durationMs)).append('\n');
-            try { new CountDownLatch(1).await(Math.max(1000L, durationMs), TimeUnit.MILLISECONDS); }
-            catch (InterruptedException interrupted) { Thread.currentThread().interrupt(); }
-            out.append(session.restore("hold-timeout"));
-        } catch (Throwable t) {
-            out.append("APP_WAKE_BLOCK_HOLD_FAILED token=").append(token)
-                    .append(" exception=").append(sanitize(t.getClass().getName()))
-                    .append(" message=").append(sanitize(t.getMessage())).append('\n');
-            try { out.append(session.restore("hold-failed")); } catch (Throwable ignored) {}
-        }
-        return out.toString();
+        return "APP_WAKE_BLOCK_STATUS total=0 persistent=" + countPersistentStates() + "\n";
     }
 
     private static final class WakeBlockSession {
@@ -338,7 +201,6 @@ final class AppWakeBlockUtil {
         int targetUid = -1;
         boolean applied;
         boolean restored;
-        PrintWriter log;
         String originalRunInBackground = "unknown";
         String originalRunAnyInBackground = "unknown";
         String originalStandbyBucket = "unknown";
@@ -360,113 +222,6 @@ final class AppWakeBlockUtil {
             this.logPath = logPath == null ? "" : logPath.trim();
         }
 
-        void apply() throws Exception {
-            try { applyTracked(); }
-            finally { CURRENT_UID.remove(); CURRENT_PACKAGE.remove(); CURRENT_USER.remove(); }
-        }
-
-        private void applyTracked() throws Exception {
-            if (packageName.isEmpty()) throw new IllegalArgumentException("packageName is empty");
-            log = openLog(logPath);
-            targetUid = resolveTargetUid(userId, packageName);
-            CURRENT_USER.set(userId);
-            CURRENT_PACKAGE.set(packageName);
-            CURRENT_UID.set(targetUid);
-            logLine("APP_WAKE_BLOCK_START schema=speedbackup.app_wake_block.v1"
-                    + " user=" + userId + " package=" + packageName + " uid=" + targetUid
-                    + " mode=" + mode + " token=" + token
-                    + " ownerToken=" + ownerToken
-                    + " ownerKind=" + sanitize(ownerKind));
-            snapshot();
-            if (!persistState("snapshot")) throw new IllegalStateException("State snapshot write failed");
-            if (!snapshotSafe()) {
-                persistState("snapshot-unsafe-before-delete");
-                boolean stateDeleted = deletePersistedState("snapshot-unsafe-not-applied");
-                logLine("APP_WAKE_BLOCK_APPLY_ABORT token=" + token
-                        + " user=" + userId
-                        + " package=" + packageName
-                        + " mode=" + mode
-                        + " reason=snapshot-unsafe-not-applied"
-                        + " runBg=" + originalRunInBackground
-                        + " runAny=" + originalRunAnyInBackground
-                        + " standbyBucket=" + originalStandbyBucket
-                        + " stateDeleted=" + stateDeleted
-                        + " capability=dex.app_wake_block.snapshot_unsafe_refuse_apply.v1");
-                throw new IllegalStateException("app-wake-block-snapshot-unsafe-not-applied");
-            }
-            boolean forceStopApplied = false;
-            boolean forceStopSkipped = true;
-            logLine("APP_WAKE_BLOCK_APPLY stage=force-stop skipped=true ok=true reason=cgroup-first-no-force-stop detail=forceStop=skipped");
-            if (usesAppOps(mode)) {
-                applyAppOp(OP_RUN_IN_BACKGROUND, "ignore");
-                applyAppOp(OP_RUN_ANY_IN_BACKGROUND, "deny");
-            } else {
-                logLine("APP_WAKE_BLOCK_APPLY stage=appops skipped=true reason=mode-" + mode);
-            }
-            if (usesRestrictedBucket(mode)) {
-                applyStandbyBucket("restricted");
-            } else {
-                logLine("APP_WAKE_BLOCK_APPLY stage=standby skipped=true reason=mode-" + mode);
-            }
-            applied = true;
-            persistState("apply-done");
-            logLine("APP_WAKE_BLOCK_APPLY_DONE user=" + userId + " package=" + packageName + " mode=" + mode
-                    + " forceStopApplied=" + forceStopApplied
-                    + " forceStopSkipped=" + forceStopSkipped
-                    + " runBgTouched=" + runInBackgroundTouched
-                    + " runAnyTouched=" + runAnyInBackgroundTouched
-                    + " standbyTouched=" + standbyTouched);
-        }
-
-        private void snapshot() {
-            originalRunInBackground = snapshotAppOp(OP_RUN_IN_BACKGROUND);
-            originalRunAnyInBackground = snapshotAppOp(OP_RUN_ANY_IN_BACKGROUND);
-            originalStandbyBucket = snapshotStandbyBucket();
-            originalDeviceIdleWhitelist = snapshotDeviceIdleWhitelist();
-            logLine("APP_WAKE_BLOCK_SNAPSHOT user=" + userId
-                    + " package=" + packageName
-                    + " runBg=" + originalRunInBackground
-                    + " runAny=" + originalRunAnyInBackground
-                    + " standbyBucket=" + originalStandbyBucket
-                    + " deviceIdleWhitelist=" + originalDeviceIdleWhitelist
-                    + " deviceIdleSnapshotKnown=" + deviceIdleWhitelistSnapshotKnown
-                    + " snapshotSafe=" + snapshotSafe());
-        }
-
-        private boolean snapshotSafe() {
-            if (usesAppOps(mode) && ("unknown".equals(originalRunInBackground) || "unknown".equals(originalRunAnyInBackground))) return false;
-            if (usesRestrictedBucket(mode) && "unknown".equals(originalStandbyBucket)) return false;
-            return true;
-        }
-
-        private String snapshotAppOp(String op) {
-            DirectAppOpSnapshot direct = snapshotAppOpDirect(op);
-            if (direct.ok) {
-                logLine("APP_WAKE_BLOCK_SNAPSHOT_OP op=" + op
-                        + " mode=" + direct.snapshot.restoreMode
-                        + " packageMode=" + direct.snapshot.packageMode
-                        + " uidMode=" + direct.snapshot.uidMode
-                        + " effectiveMode=" + direct.snapshot.effectiveMode
-                        + " source=" + direct.snapshot.source
-                        + " provider=direct rc=0 raw=" + sanitize(direct.raw));
-                return direct.snapshot.restoreMode;
-            }
-            ShellResult r = runShell("cmd appops get --user " + userId + " " + shellQuote(packageName) + " " + op,
-                    "cmd appops get --user " + userId + " " + shellQuote(packageName) + " " + op);
-            if (r.rc != 0) return "unknown";
-            AppOpSnapshot snapshot = parseAppOpsSnapshot(op, r.out);
-            logLine("APP_WAKE_BLOCK_SNAPSHOT_OP op=" + op
-                    + " mode=" + snapshot.restoreMode
-                    + " packageMode=" + snapshot.packageMode
-                    + " uidMode=" + snapshot.uidMode
-                    + " effectiveMode=" + snapshot.effectiveMode
-                    + " source=" + snapshot.source
-                    + " provider=shell directError=" + sanitize(direct.error)
-                    + " rc=" + r.rc
-                    + " raw=" + sanitize(r.out));
-            return snapshot.restoreMode;
-        }
-
         private String snapshotStandbyBucket() {
             DirectStandbySnapshot direct = snapshotStandbyBucketDirect();
             if (direct.ok) {
@@ -476,8 +231,8 @@ final class AppWakeBlockUtil {
                         + " provider=direct rc=0 raw=" + sanitize(direct.raw));
                 return direct.snapshot.bucket;
             }
-            ShellResult r = runShell("am get-standby-bucket --user " + userId + " " + shellQuote(packageName),
-                    "am get-standby-bucket --user " + userId + " " + shellQuote(packageName));
+            ShellResult r = runShell(new String[]{"/system/bin/am", "get-standby-bucket", "--user", Integer.toString(userId), packageName},
+                    new String[]{"/system/bin/am", "get-standby-bucket", "--user", Integer.toString(userId), packageName});
             if (r.rc != 0) return "unknown";
             StandbySnapshot snapshot = parseStandbyBucketSnapshot(r.out);
             logLine("APP_WAKE_BLOCK_SNAPSHOT_BUCKET bucket=" + snapshot.bucket
@@ -499,7 +254,7 @@ final class AppWakeBlockUtil {
                         + " known=true provider=direct rc=0 raw=" + sanitize(direct.raw));
                 return direct.value;
             }
-            ShellResult r = runShell("dumpsys deviceidle whitelist", "cmd deviceidle whitelist");
+            ShellResult r = runShell(new String[]{"/system/bin/dumpsys", "deviceidle", "whitelist"}, new String[]{"/system/bin/cmd", "deviceidle", "whitelist"});
             boolean listed = deviceIdleWhitelistContains(r.out, packageName);
             deviceIdleWhitelistSnapshotKnown = r.rc == 0;
             logLine("APP_WAKE_BLOCK_SNAPSHOT_DEVICEIDLE package=" + packageName
@@ -509,74 +264,6 @@ final class AppWakeBlockUtil {
                     + " rc=" + r.rc
                     + " raw=" + sanitize(r.out));
             return listed;
-        }
-
-        private void applyAppOp(String op, String targetMode) {
-            String original = OP_RUN_IN_BACKGROUND.equals(op) ? originalRunInBackground : originalRunAnyInBackground;
-            if ("unknown".equals(original)) {
-                logLine("APP_WAKE_BLOCK_APPLY stage=appops op=" + op + " skipped=true reason=snapshot-unknown target=" + targetMode);
-                return;
-            }
-            if (OP_RUN_IN_BACKGROUND.equals(op)) runInBackgroundTouched = true;
-            if (OP_RUN_ANY_IN_BACKGROUND.equals(op)) runAnyInBackgroundTouched = true;
-            if (!persistState("intent-appops-" + op)) {
-                if (OP_RUN_IN_BACKGROUND.equals(op)) runInBackgroundTouched = false;
-                if (OP_RUN_ANY_IN_BACKGROUND.equals(op)) runAnyInBackgroundTouched = false;
-                throw new IllegalStateException("AppOps intent write failed");
-            }
-            DirectResult direct = setAppOpDirect(op, targetMode);
-            ShellResult r;
-            String provider;
-            if (direct.ok) {
-                r = new ShellResult(0, direct.raw);
-                provider = "direct";
-            } else {
-                r = runShell("cmd appops set --user " + userId + " " + shellQuote(packageName) + " " + op + " " + targetMode,
-                        "cmd appops set --user " + userId + " " + shellQuote(packageName) + " " + op + " " + targetMode);
-                provider = "shell directError=" + sanitize(direct.error);
-            }
-            boolean ok = r.rc == 0;
-            if (!ok) throw new IllegalStateException("AppOps apply failed: " + op);
-            if (ok) persistState("apply-appops-" + op);
-            logLine("APP_WAKE_BLOCK_APPLY stage=appops op=" + op + " target=" + targetMode
-                    + " original=" + original + " ok=" + ok + " provider=" + provider + " rc=" + r.rc + " raw=" + sanitize(r.out));
-        }
-
-        private void applyStandbyBucket(String bucket) {
-            if ("unknown".equals(originalStandbyBucket)) {
-                logLine("APP_WAKE_BLOCK_APPLY stage=standby skipped=true reason=snapshot-unknown target=" + bucket);
-                return;
-            }
-            if ("exempted".equals(originalStandbyBucket) && !originalDeviceIdleWhitelist)
-                throw new IllegalStateException("Non-whitelist exemption cannot be restored safely");
-            standbyTouched = true;
-            if (originalDeviceIdleWhitelist && "restricted".equals(bucket)) deviceIdleWhitelistTouched = true;
-            if (!persistState("intent-standby")) {
-                standbyTouched = false; deviceIdleWhitelistTouched = false;
-                throw new IllegalStateException("Standby intent write failed");
-            }
-            if (originalDeviceIdleWhitelist && "restricted".equals(bucket)) {
-                boolean removed = setDeviceIdleWhitelist(false, "apply-restricted");
-                if (!removed) throw new IllegalStateException("Whitelist removal failed");
-                if (removed) persistState("apply-deviceidle-remove");
-            }
-            DirectResult direct = setStandbyBucketDirect(bucket);
-            ShellResult r;
-            String provider;
-            if (direct.ok) {
-                r = new ShellResult(0, direct.raw);
-                provider = "direct";
-            } else {
-                r = runShell("am set-standby-bucket --user " + userId + " " + shellQuote(packageName) + " " + bucket,
-                        "am set-standby-bucket --user " + userId + " " + shellQuote(packageName) + " " + bucket);
-                provider = "shell directError=" + sanitize(direct.error);
-            }
-            if (r.rc != 0) throw new IllegalStateException("Standby apply failed");
-            if (standbyTouched) persistState("apply-standby");
-            logLine("APP_WAKE_BLOCK_APPLY stage=standby target=" + bucket + " original=" + originalStandbyBucket
-                    + " originalDeviceIdleWhitelist=" + originalDeviceIdleWhitelist
-                    + " deviceIdleTouched=" + deviceIdleWhitelistTouched
-                    + " ok=" + standbyTouched + " provider=" + provider + " rc=" + r.rc + " raw=" + sanitize(r.out));
         }
 
         String restore(String reason) {
@@ -614,6 +301,11 @@ final class AppWakeBlockUtil {
                 } else {
                     logLine("APP_WAKE_BLOCK_RESTORE stage=standby skipped=true reason=not-touched original=" + originalStandbyBucket);
                 }
+                // DeviceIdle and AppStandby publish on separate handlers.
+                // Restore membership before the independent app-op work.
+                boolean restoreExemption = (deviceIdleWhitelistTouched || standbyTouched) && originalDeviceIdleWhitelist
+                        && "exempted".equals(originalStandbyBucket);
+                if (restoreExemption) deviceIdleRestored = restoreDeviceIdleWhitelistIfNeeded();
                 if (runAnyInBackgroundTouched) {
                     runAnyRestored = restoreAppOp(OP_RUN_ANY_IN_BACKGROUND, originalRunAnyInBackground);
                 } else {
@@ -624,7 +316,23 @@ final class AppWakeBlockUtil {
                 } else {
                     logLine("APP_WAKE_BLOCK_RESTORE stage=appops op=" + OP_RUN_IN_BACKGROUND + " skipped=true reason=not-touched original=" + originalRunInBackground);
                 }
-                deviceIdleRestored = restoreDeviceIdleWhitelistIfNeeded();
+                if (!restoreExemption) deviceIdleRestored = restoreDeviceIdleWhitelistIfNeeded();
+                if (restoreExemption && deviceIdleRestored) {
+                    String currentBucket = snapshotStandbyBucket();
+                    if (!"exempted".equals(currentBucket)) {
+                        // Confirm the package still belongs to the same UID
+                        // and query the system service via its shell interface.
+                        ShellResult check = runOneShell(new String[]{"/system/bin/am", "get-standby-bucket", "--user", Integer.toString(userId), packageName});
+                        currentBucket = check.rc == 0 ? parseStandbyBucketSnapshot(check.out).bucket : "unknown";
+                    }
+                    boolean known = deviceIdleWhitelistSnapshotKnown;
+                    deviceIdleRestored = "exempted".equals(currentBucket)
+                            && resolveTargetUid(userId, packageName) == targetUid
+                            && snapshotDeviceIdleWhitelist() && deviceIdleWhitelistSnapshotKnown;
+                    deviceIdleWhitelistSnapshotKnown = known;
+                    logLine("APP_WAKE_BLOCK_RESTORE stage=exempted-readback actual=" + currentBucket
+                            + " ok=" + deviceIdleRestored + " stateRetained=" + !deviceIdleRestored);
+                }
                 restoreOk = standbyRestored && deviceIdleRestored && runAnyRestored && runBgRestored;
                 if (restoreOk) {
                     persistState("restore-ok-before-delete");
@@ -684,6 +392,7 @@ final class AppWakeBlockUtil {
                             .append(" runBgRestored=").append(runBgRestored)
                             .append(" runAnyRestored=").append(runAnyRestored)
                             .append(" standbyRestored=").append(standbyRestored)
+                            .append(" deviceIdleRestored=").append(deviceIdleRestored)
                             .append(" stateRetained=true").append('\n');
                 }
             } catch (Throwable t) {
@@ -701,9 +410,6 @@ final class AppWakeBlockUtil {
                         .append(" message=").append(sanitize(t.getMessage()))
                         .append(" stateRetained=true").append('\n');
             } finally {
-                if (log != null) {
-                    try { log.flush(); if (!logPath.isEmpty() && !"-".equals(logPath)) log.close(); } catch (Throwable ignored) {}
-                }
                 CURRENT_USER.remove(); CURRENT_PACKAGE.remove(); CURRENT_UID.remove();
             }
             return out.toString();
@@ -741,8 +447,8 @@ final class AppWakeBlockUtil {
                 r = new ShellResult(0, direct.raw);
                 provider = "direct";
             } else {
-                r = runShell("cmd appops set --user " + userId + " " + shellQuote(packageName) + " " + op + " " + original,
-                        "cmd appops set --user " + userId + " " + shellQuote(packageName) + " " + op + " " + original);
+                r = runShell(new String[]{"/system/bin/cmd", "appops", "set", "--user", Integer.toString(userId), packageName, op, original},
+                        new String[]{"/system/bin/cmd", "appops", "set", "--user", Integer.toString(userId), packageName, op, original});
                 provider = "shell directError=" + sanitize(direct.error);
             }
             boolean ok = r.rc == 0;
@@ -774,8 +480,8 @@ final class AppWakeBlockUtil {
                 r = new ShellResult(0, direct.raw);
                 provider = "direct";
             } else {
-                r = runShell("am set-standby-bucket --user " + userId + " " + shellQuote(packageName) + " " + targetBucket,
-                        "am set-standby-bucket --user " + userId + " " + shellQuote(packageName) + " " + targetBucket);
+                r = runShell(new String[]{"/system/bin/am", "set-standby-bucket", "--user", Integer.toString(userId), packageName, String.valueOf(targetBucket)},
+                        new String[]{"/system/bin/am", "set-standby-bucket", "--user", Integer.toString(userId), packageName, String.valueOf(targetBucket)});
                 provider = "shell directError=" + sanitize(direct.error);
             }
             boolean ok = r.rc == 0;
@@ -788,12 +494,6 @@ final class AppWakeBlockUtil {
         private boolean restoreDeviceIdleWhitelistIfNeeded() {
             if (deviceIdleWhitelistTouched && originalDeviceIdleWhitelist) {
                 boolean ok = setDeviceIdleWhitelist(true, "restore-original-exempted");
-                if (ok && "exempted".equals(originalStandbyBucket)) {
-                    String currentBucket = snapshotStandbyBucket();
-                    ok = "exempted".equals(currentBucket);
-                    logLine("APP_WAKE_BLOCK_RESTORE stage=exempted-readback actual=" + currentBucket
-                            + " ok=" + ok + " stateRetained=" + !ok);
-                }
                 logLine("APP_WAKE_BLOCK_RESTORE stage=deviceidle-whitelist target=true original=" + originalDeviceIdleWhitelist
                         + " originalBucket=" + originalStandbyBucket
                         + " ok=" + ok);
@@ -827,8 +527,8 @@ final class AppWakeBlockUtil {
                 provider = "direct";
             } else {
                 String prefix = enable ? "+" : "-";
-                r = runShell("cmd deviceidle whitelist " + prefix + shellQuote(packageName),
-                        "dumpsys deviceidle whitelist " + prefix + shellQuote(packageName));
+                r = runShell(new String[]{"/system/bin/cmd", "deviceidle", "whitelist", prefix + packageName},
+                        new String[]{"/system/bin/dumpsys", "deviceidle", "whitelist", prefix + packageName});
                 provider = "shell directError=" + sanitize(direct.error);
             }
             boolean ok = r.rc == 0;
@@ -909,12 +609,7 @@ final class AppWakeBlockUtil {
 
         void logLine(String line) {
             String out = now() + " " + line;
-            if (log != null) {
-                log.println(out);
-                log.flush();
-            } else {
-                System.out.println(out);
-            }
+            System.out.println(out);
         }
     }
 
@@ -1144,14 +839,6 @@ final class AppWakeBlockUtil {
         try { return raw == null ? fallback : Long.parseLong(raw.trim()); } catch (Throwable ignored) { return fallback; }
     }
 
-    private static boolean usesAppOps(String mode) {
-        return "appops".equals(mode) || "restricted".equals(mode) || "hard".equals(mode);
-    }
-
-    private static boolean usesRestrictedBucket(String mode) {
-        return "restricted".equals(mode) || "hard".equals(mode);
-    }
-
     private static String normalizeMode(String raw) {
         String m = raw == null ? "normal" : raw.trim().toLowerCase(Locale.ROOT);
         if (m.equals("normal") || m.equals("force-stop") || m.equals("stop")) return "normal";
@@ -1179,76 +866,6 @@ final class AppWakeBlockUtil {
         int getInt(String key, int fallback) {
             try { return object.has(key) ? object.get(key).getAsInt() : fallback; } catch (Throwable ignored) { return fallback; }
         }
-    }
-
-    private static final class AppOpSnapshot {
-        final String packageMode;
-        final String uidMode;
-        final String effectiveMode;
-        final String restoreMode;
-        final String source;
-
-        AppOpSnapshot(String packageMode, String uidMode, String effectiveMode, String restoreMode, String source) {
-            this.packageMode = packageMode;
-            this.uidMode = uidMode;
-            this.effectiveMode = effectiveMode;
-            this.restoreMode = restoreMode;
-            this.source = source;
-        }
-    }
-
-    private static AppOpSnapshot parseAppOpsSnapshot(String op, String raw) {
-        if (raw == null || raw.trim().isEmpty()) {
-            return new AppOpSnapshot("unknown", "unknown", "unknown", "unknown", "empty");
-        }
-        String normalized = raw.replace('\n', '|').replace('\r', '|');
-        String[] segments = normalized.split("\\|");
-        String packageMode = "unknown";
-        String uidMode = "unknown";
-        for (String segment : segments) {
-            String s = segment == null ? "" : segment.trim();
-            if (s.isEmpty()) continue;
-            String lower = s.toLowerCase(Locale.ROOT);
-            if (lower.contains("no operations")) {
-                packageMode = "default";
-                continue;
-            }
-            if (!lower.contains(op.toLowerCase(Locale.ROOT))) continue;
-            String mode = parseModeToken(lower);
-            if ("unknown".equals(mode)) continue;
-            if (lower.contains("uid mode")) {
-                uidMode = mode;
-            } else {
-                packageMode = mode;
-            }
-        }
-        // cmd appops set <package> writes package mode. If the dump only exposes a UID mode,
-        // restore package mode to default after our temporary override instead of copying UID mode
-        // into a package-scoped entry. This prevents package/uid scope pollution on Android 16/vendor ROMs.
-        String restoreMode;
-        String source;
-        if (!"unknown".equals(packageMode)) {
-            restoreMode = packageMode;
-            source = "package";
-        } else if (!"unknown".equals(uidMode)) {
-            restoreMode = "default";
-            source = "uid-only-package-default";
-        } else {
-            restoreMode = "unknown";
-            source = "unknown";
-        }
-        String effectiveMode = !"unknown".equals(packageMode) ? packageMode : uidMode;
-        return new AppOpSnapshot(packageMode, uidMode, effectiveMode, restoreMode, source);
-    }
-
-    private static String parseModeToken(String lower) {
-        if (lower == null) return "unknown";
-        if (lower.contains("foreground")) return "foreground";
-        if (lower.contains("ignore")) return "ignore";
-        if (lower.contains("deny") || lower.contains("errored")) return "deny";
-        if (lower.contains("allow")) return "allow";
-        if (lower.contains("default")) return "default";
-        return "unknown";
     }
 
     private static final class StandbySnapshot {
@@ -1355,22 +972,6 @@ final class AppWakeBlockUtil {
         static DirectBooleanResult fail(String msg) { return new DirectBooleanResult(false, false, "", msg); }
     }
 
-    private static final class DirectAppOpSnapshot {
-        final boolean ok;
-        final AppOpSnapshot snapshot;
-        final String raw;
-        final String error;
-        DirectAppOpSnapshot(boolean ok, AppOpSnapshot snapshot, String raw, String error) {
-            this.ok = ok;
-            this.snapshot = snapshot;
-            this.raw = raw == null ? "" : raw;
-            this.error = error == null ? "" : error;
-        }
-        static DirectAppOpSnapshot ok(AppOpSnapshot snapshot, String raw) { return new DirectAppOpSnapshot(true, snapshot, raw, ""); }
-        static DirectAppOpSnapshot fail(Throwable t) { return new DirectAppOpSnapshot(false, null, "", t == null ? "unknown" : t.getClass().getName() + ":" + t.getMessage()); }
-        static DirectAppOpSnapshot fail(String msg) { return new DirectAppOpSnapshot(false, null, "", msg); }
-    }
-
     private static final class DirectStandbySnapshot {
         final boolean ok;
         final StandbySnapshot snapshot;
@@ -1385,27 +986,6 @@ final class AppWakeBlockUtil {
         static DirectStandbySnapshot ok(StandbySnapshot snapshot, String raw) { return new DirectStandbySnapshot(true, snapshot, raw, ""); }
         static DirectStandbySnapshot fail(Throwable t) { return new DirectStandbySnapshot(false, null, "", t == null ? "unknown" : t.getClass().getName() + ":" + t.getMessage()); }
         static DirectStandbySnapshot fail(String msg) { return new DirectStandbySnapshot(false, null, "", msg); }
-    }
-
-    private static DirectAppOpSnapshot snapshotAppOpDirect(String op) {
-        try {
-            AppOpsManagerHidden appOps = appOpsManager();
-            int code = appOpCode(op);
-            if (code == AppOpsManagerHidden.OP_NONE || targetUidInvalidForDirect(op)) return DirectAppOpSnapshot.fail("op-or-uid-unavailable");
-            Integer packageModeValue = AppOpsCompat.tryGetPackageModeRaw(appOps, code, cachedUidForCurrentThread(), cachedPackageForCurrentThread());
-            if (packageModeValue == null) return DirectAppOpSnapshot.fail("package-mode-unknown");
-            Integer uidModeValue = AppOpsCompat.tryGetUidModeRaw(appOps, code, cachedUidForCurrentThread(), AppWakeBlockUtil::appOpPublicName);
-            int effectiveValue = AppOpsManagerHidden.MODE_DEFAULT;
-            try { effectiveValue = appOps.unsafeCheckOpRawNoThrow(code, cachedUidForCurrentThread(), cachedPackageForCurrentThread()); } catch (Throwable ignored) {}
-            String packageMode = packageModeValue == null ? "unknown" : modeValueToName(packageModeValue);
-            String uidMode = uidModeValue == null ? "unknown" : modeValueToName(uidModeValue);
-            String effectiveMode = modeValueToName(effectiveValue);
-            String restoreMode = (packageModeValue != null && packageModeValue != AppOpsManagerHidden.MODE_DEFAULT) ? packageMode : "default";
-            return DirectAppOpSnapshot.ok(new AppOpSnapshot(packageMode, uidMode, effectiveMode, restoreMode, "direct-package"),
-                    "packageMode=" + packageMode + " uidMode=" + uidMode + " effectiveMode=" + effectiveMode);
-        } catch (Throwable t) {
-            return DirectAppOpSnapshot.fail(t);
-        }
     }
 
     private static DirectResult setAppOpDirect(String op, String modeName) {
@@ -1528,12 +1108,6 @@ final class AppWakeBlockUtil {
         return op;
     }
 
-    private static String appOpPublicName(int op) {
-        try { return AppOpsManagerHidden.opToPublicName(op); } catch (Throwable ignored) {}
-        try { return AppOpsManagerHidden.opToName(op); } catch (Throwable ignored) {}
-        return String.valueOf(op);
-    }
-
     private static int modeNameToValue(String mode) {
         String m = mode == null ? "" : mode.trim().toLowerCase(Locale.ROOT);
         if (m.equals("allow") || m.equals("allowed")) return AppOpsManagerHidden.MODE_ALLOWED;
@@ -1611,19 +1185,19 @@ final class AppWakeBlockUtil {
         ShellResult(int rc, String out) { this.rc = rc; this.out = out == null ? "" : out; }
     }
 
-    private static ShellResult runShell(String primary, String fallback) {
+    private static ShellResult runShell(String[] primary, String[] fallback) {
         ShellResult first = runOneShell(primary);
         if (first.rc == 0) return first;
-        if (fallback == null || fallback.trim().isEmpty() || fallback.equals(primary)) return first;
+        if (fallback == null || fallback.length == 0 || java.util.Arrays.equals(fallback, primary)) return first;
         ShellResult second = runOneShell(fallback);
         if (second.rc == 0) return second;
         return new ShellResult(second.rc, "primary={" + first.out + "} fallback={" + second.out + "}");
     }
 
-    private static ShellResult runOneShell(String command) {
+    private static ShellResult runOneShell(String[] command) {
         Process process = null;
         try {
-            process = new ProcessBuilder("sh", "-c", command).redirectErrorStream(true).start();
+            process = new ProcessBuilder(command).redirectErrorStream(true).start();
             StringBuffer out = new StringBuffer();
             final Process running = process;
             Thread drain = new Thread(() -> {
@@ -1651,20 +1225,6 @@ final class AppWakeBlockUtil {
         }
     }
 
-    private static String shellQuote(String raw) {
-        if (raw == null) return "''";
-        return "'" + raw.replace("'", "'\\''") + "'";
-    }
-
-    private static PrintWriter openLog(String logPath) throws Exception {
-        if (logPath == null || logPath.trim().isEmpty() || "-".equals(logPath.trim())) {
-            return new PrintWriter(new OutputStreamWriter(System.out, StandardCharsets.UTF_8), true);
-        }
-        File file = new File(logPath.trim());
-        File parent = file.getParentFile();
-        if (parent != null && !parent.isDirectory()) parent.mkdirs();
-        return new PrintWriter(new OutputStreamWriter(new FileOutputStream(file, true), StandardCharsets.UTF_8), true);
-    }
 
     private static String safePackage(String packageName) {
         if (packageName == null) return "";

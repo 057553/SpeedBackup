@@ -10,9 +10,9 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 MANIFEST = ROOT / "ci/runtime-sha256.txt"
-REQUIRED_TOOLS = frozenset(("busybox", "classes.dex", "cmd", "dex_check.sh", "find",
-                            "keycheck", "smbclient", "speednative", "tar", "zstd"))
-GENERATED_TOOLS = {"classes.dex", "dex_check.sh", "speednative"}
+REQUIRED_TOOLS = frozenset(("classes.dex",
+                            "smbclient", "speednative", "tar", "zstd"))
+GENERATED_TOOLS = {"classes.dex", "speednative"}
 
 
 def parse_manifest(data):
@@ -136,5 +136,5 @@ if __name__ == "__main__":
     artifacts = {name: Path(path) for name, path in args.artifact}
     if len(artifacts) != len(args.artifact):
         parser.error("Duplicate artifact")
-    directory = ROOT / "tools" if (ROOT / "tools/tools.sh").is_file() else ROOT
+    directory = ROOT / "tools" if (ROOT / "tools/soc.json").is_file() else ROOT
     synchronize(MANIFEST, directory, artifacts, check=args.mode == "check", verify_all=args.all)

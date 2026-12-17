@@ -5,6 +5,9 @@ internal enum class OverlayJobState(val label: String) {
     RUNNING(""), FINALISING("正在收尾"), STOPPING("正在停止"), WAITING("等待操作"),
     SUCCESS("任務已完成"), PARTIAL("部分完成"), CANCELLED("工作已停止"), FAILED("工作未完成"), ENDED("工作已結束");
 
+    // The fraction belongs to the current phase, never to the job result.
+    fun progressCount(raw: String): String = if (this == RUNNING) raw else ""
+
     companion object {
         fun resolve(outcome: String, stop: String, ended: Boolean, rc: Int?, pending: Boolean): OverlayJobState {
             val terminal = ended || pending

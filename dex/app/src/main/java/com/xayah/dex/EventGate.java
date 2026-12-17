@@ -51,8 +51,8 @@ final class EventGate implements AutoCloseable {
             String path=CgroupFreezeUtil.nativeHelperPath();if(path==null)throw new java.io.IOException("helper missing");
             java.util.ArrayList<String> command=new java.util.ArrayList<>(java.util.Arrays.asList(new File(new File(path).getParentFile(),"speednative").getPath(),"eventwait","pid-exit-event",Integer.toString(pid),Long.toString(Math.max(1,timeoutMillis))));
             if(boottime)command.add("boottime");
-            helper=new ProcessBuilder(command)
-                .redirectOutput(new File("/dev/null")).redirectError(new File("/dev/null")).start();
+            helper=CgroupFreezeUtil.startPinned(new ProcessBuilder(command)
+                .redirectOutput(new File("/dev/null")).redirectError(new File("/dev/null")));
             final Process owned=helper;
             waiter=new Thread(()->{try{int rc=owned.waitFor();synchronized(this){if(rc!=0&&rc!=124)fallback=true;}signal();}catch(InterruptedException ignored){Thread.currentThread().interrupt();}},"event-owner-exit");
             waiter.setDaemon(true);waiter.start();

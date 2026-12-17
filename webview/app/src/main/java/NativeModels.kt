@@ -39,7 +39,10 @@ internal class NativeControls {
         return node(key,"select",label){kind,text,_->if(kind=="value"&&text in expanded.map{it.first})action(text)}
             .put("value",value).put("options",arr(expanded.map{obj("value" to it.first,"label" to it.second,"disabled" to false)}))
     }
-    fun group(key:String,layout:String,children:List<JSONObject>,label:String="")=node(key,"group",label).put("layout",layout).put("children",arr(children))
+    fun group(key:String,layout:String,children:List<JSONObject>,label:String="")=node(key,"group",label).put("layout",layout).put("children",arr(children)).apply {
+        // All setting rows must satisfy validateNativeDocument, including action-only rows.
+        if(layout=="setting")put("detail","")
+    }
     fun screen(key:String,title:String,nodes:List<JSONObject>,footer:List<JSONObject>,hint:String="",subtitle:String="")=
         obj("key" to key,"title" to title,"eyebrow" to "SpeedBackup","subtitle" to subtitle,"hint" to hint,"cancel" to "取消","nodes" to arr(nodes),"footer" to arr(footer))
 }
@@ -51,6 +54,9 @@ internal fun encodeSettings(fields:List<JSONObject>):String=fields.joinToString(
     val key=field.getString("key");require(key.matches(settingsKeyPattern))
     key+"\t"+field.getString("value").toByteArray(Charsets.UTF_8).joinToString(""){"%02x".format(it.toInt() and 255)}
 }
+
+internal val appBadgeSortOptions = listOf("xposed" to "Xposed 優先", "new" to "新應用優先")
+private val selectionSortKeys = setOf("name", "size", "selected") + appBadgeSortOptions.map { it.first }
 
 internal class NativeSelection(private val context:android.content.Context) {
     var apps=emptyList<JSONObject>();private set
@@ -93,7 +99,7 @@ internal class NativeSelection(private val context:android.content.Context) {
         require(apps.size<=100000&&apps.map{it.getString("pkg")}.toSet().size==apps.size)
         lease=draft.substringBefore('\n');require(lease.matches(selectionLeasePattern))
         saved=JSONObject(draft.substringAfter('\n',"{}"))
-        page=saved.optInt("page",0).coerceAtLeast(0);search=saved.optString("search");filter=saved.optString("filter","all").takeIf{it in setOf("all","yes","no")}?:"all";sort=saved.optString("sort","name").takeIf{it in setOf("name","size","selected")}?:"name"
+        page=saved.optInt("page",0).coerceAtLeast(0);search=saved.optString("search");filter=saved.optString("filter","all").takeIf{it in setOf("all","yes","no")}?:"all";sort=saved.optString("sort","name").takeIf{it in selectionSortKeys}?:"name"
         saved.optJSONObject("timeline")?.let{value->
             val kind=value.optString("mode")
             val sources=value.optJSONArray("sources")
@@ -165,6 +171,15 @@ internal class NativeSelection(private val context:android.content.Context) {
             compareBy<JSONObject> { !it.getString("pkg").startsWith("@picker:") }
                 .thenBy { !it.getBoolean("selected") }
         )
+        "xposed", "new" -> {
+            val badges = if (sort == "xposed") setOf("Xposed") else setOf("新增應用", "新增項目")
+            val (systemItems, applications) = list.partition { it.getString("pkg").startsWith("@picker:") }
+            val (priority, other) = applications.partition { app ->
+                !app.optBoolean("removed") && !app.optBoolean("missingMetadata") &&
+                    app.optString("badge").split(" · ").any { it in badges }
+            }
+            systemItems + priority + other
+        }
         else -> list
     }
     fun filtered():List<JSONObject> {

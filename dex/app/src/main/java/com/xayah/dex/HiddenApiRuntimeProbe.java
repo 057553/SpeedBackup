@@ -56,8 +56,8 @@ final class HiddenApiRuntimeProbe {
         probeMethod(out, "android.app.usage.UsageStatsManager", "setAppStandbyBucket", 3);
         if (packageName != null && !packageName.trim().isEmpty()) {
             String pkg = safePackage(packageName);
-            probeShell(out, "cmd_appops_get_run_any", "cmd appops get --user " + userId + " " + shellQuote(pkg) + " RUN_ANY_IN_BACKGROUND");
-            probeShell(out, "am_get_standby_bucket", "am get-standby-bucket --user " + userId + " " + shellQuote(pkg));
+            probeShell(out, "cmd_appops_get_run_any", "/system/bin/cmd", "appops", "get", "--user", Integer.toString(userId), pkg, "RUN_ANY_IN_BACKGROUND");
+            probeShell(out, "am_get_standby_bucket", "/system/bin/am", "get-standby-bucket", "--user", Integer.toString(userId), pkg);
         }
         out.append("HIDDEN_API_PROBE_DONE")
                 .append(" bootstrapOk=").append(bootstrapOk)
@@ -127,22 +127,11 @@ final class HiddenApiRuntimeProbe {
         return null;
     }
 
-    private static void probeShell(StringBuilder out, String name, String command) {
-        Process process = null;
+    private static void probeShell(StringBuilder out, String name, String... command) {
         try {
-            process = new ProcessBuilder("sh", "-c", command).redirectErrorStream(true).start();
-            StringBuilder raw = new StringBuilder();
-            try (BufferedReader reader = new BufferedReader(new InputStreamReader(process.getInputStream(), StandardCharsets.UTF_8))) {
-                String line;
-                int lines = 0;
-                while ((line = reader.readLine()) != null && lines < 12) {
-                    if (raw.length() > 0) raw.append(" | ");
-                    raw.append(line);
-                    lines++;
-                }
-            }
-            boolean finished = process.waitFor(2500L, TimeUnit.MILLISECONDS);
-            int rc = finished ? process.exitValue() : 124;
+            BoundedShell.Result result = BoundedShell.run(2500, command);
+            String raw = result.output;
+            int rc = result.code;
             out.append("HIDDEN_API_PROBE type=shell name=").append(name)
                     .append(" ok=").append(rc == 0)
                     .append(" rc=").append(rc)
@@ -151,10 +140,6 @@ final class HiddenApiRuntimeProbe {
             out.append("HIDDEN_API_PROBE type=shell name=").append(name)
                     .append(" ok=false exception=").append(sanitize(t.getClass().getName()))
                     .append(" message=").append(sanitize(t.getMessage())).append('\n');
-        } finally {
-            if (process != null) {
-                try { process.destroy(); } catch (Throwable ignored) {}
-            }
         }
     }
 
@@ -165,10 +150,6 @@ final class HiddenApiRuntimeProbe {
         return p;
     }
 
-    private static String shellQuote(String raw) {
-        if (raw == null) return "''";
-        return "'" + raw.replace("'", "'\\''") + "'";
-    }
 
     private static String sanitize(String raw) {
         if (raw == null) return "";

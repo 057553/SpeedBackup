@@ -17,7 +17,7 @@
 ## 檢查內容
 
 1. **Ubuntu 24.04**：UTF-8／LF、必要檔案、JSON／Cargo.lock、Gradle wrapper JAR、Bash 與 mksh 語法、比對已提交的工具與建置清單 `ci/runtime-sha256.txt` 的 SHA-256。
-2. **Windows 2022**：安裝 JDK 21、Android SDK 37.0、Build Tools 37.0.0、NDK r30 `30.0.16248370`、Rust `1.100.0`，從來源編譯 Dex 與 Android arm64 `speednative` 後打包 APK。
+2. **Windows 2022**：安裝 JDK 21、Android SDK 37.0、Build Tools 37.0.0、NDK r30 `30.0.16248370`、Rust `1.100.1`，從來源編譯 Dex 與 Android arm64 `speednative` 後打包 APK。
 3. Dex 沿用建置腳本的單一 Dex／必要 capability 檢查；Rust 沿用 ELF 架構、PIE、16 KiB segment、Android API 28／NDK r30 note 檢查。
 4. 檢查 APK 的 CRC、arm64 架構與內嵌檔案清單，逐檔比對 APK 內的後端與本次建置產物，再輸出 APK 的 SHA-256。
 

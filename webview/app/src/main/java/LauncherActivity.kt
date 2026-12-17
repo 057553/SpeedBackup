@@ -12,6 +12,54 @@ import java.io.File
 /** Public desktop entry. Commands and source paths come only from the installed package. */
 class LauncherActivity : ComponentActivity() {
     companion object {
+        // Only accept a verified root session for this exact launch. Neither the
+        // Binder nor either bearer URI passes through shell output or diagnostics.
+        private val endpoint = Regex("unix://sb-ui-[0-9a-f]{64}")
+        private val address = Regex("unix://sb-ui-[0-9a-f]{64}/#[0-9a-f]{64}")
+        @Volatile private var active: java.util.concurrent.CompletableFuture<String>? = null
+        internal fun deliver(data: Bundle): Boolean {
+            val gate = active ?: return false
+            val console = data.getString("consoleUrl") ?: return false
+            val page = data.getString("page") ?: return false
+            val session = data.getBinder("session") ?: return false
+            if (!address.matches(console) || !address.matches(page) ||
+                !data.getBoolean("desktopOrigin") || !session.isBinderAlive) return false
+            // A provider callback can race stdout. Never block a Binder or UI
+            // thread waiting for the other channel. READY remains the Dex ack.
+            val main = android.os.Handler(android.os.Looper.getMainLooper())
+            val expire = Runnable { gate.complete("") }
+            if (!main.postDelayed(expire, 20000)) return false
+            gate.thenAccept { host ->
+                main.removeCallbacks(expire)
+                main.post {
+                    val launcher = waiting.get()
+                    val started = runCatching {
+                        if (launcher == null || active !== gate || !launcher.handingOff ||
+                            !launcher.launcherResumed || launcher.isDestroyed || launcher.isFinishing ||
+                            !session.isBinderAlive || console.substringBefore("/#") != host ||
+                            !launcher.unlocked()) return@runCatching false
+                        active = null
+                        val view = android.content.Intent(android.content.Intent.ACTION_VIEW, android.net.Uri.parse(page))
+                            .setClass(launcher, MainActivity::class.java)
+                            .addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK or android.content.Intent.FLAG_ACTIVITY_CLEAR_TASK)
+                            .putExtras(Bundle(data).apply { remove("page") })
+                        launcher.startActivity(view)
+                        android.util.Log.i("SpeedBackupNative", "desktop session dispatched")
+                        true
+                    }.getOrDefault(false)
+                    if (!started) {
+                        val failure = android.os.Parcel.obtain()
+                        try {
+                            failure.writeInterfaceToken("speedbackup.webview.v1")
+                            session.transact(8, failure, null, android.os.IBinder.FLAG_ONEWAY)
+                        } catch (_: android.os.RemoteException) {
+                            // The session already ended.
+                        } finally { failure.recycle() }
+                    }
+                }
+            }
+            return true
+        }
         private var waiting = java.lang.ref.WeakReference<LauncherActivity>(null)
         @JvmStatic fun desktopFocused(host: MainActivity) {
             val launcher = waiting.get() ?: return
@@ -154,8 +202,12 @@ class LauncherActivity : ComponentActivity() {
     override fun onCreate(state: Bundle?) {
         super.onCreate(state)
         val app = applicationContext
-        PartCleanupQueue.events.execute { PartCleanupQueue.offer(app, null) }
         waiting = java.lang.ref.WeakReference(this)
+        // On Pie, let root authentication overlap decor inflation. A warm task
+        // still uses the existing foreground and fresh-authorization checks.
+        val earlyEntry = android.os.Build.VERSION.SDK_INT == 28
+        if (earlyEntry) openDesktopEntry()
+        PartCleanupQueue.events.execute { PartCleanupQueue.offer(app, null) }
         // Keep the system starting window until there is an actionable screen.
         val decor = window.decorView
         if (android.os.Build.VERSION.SDK_INT >= 30) {
@@ -206,9 +258,11 @@ class LauncherActivity : ComponentActivity() {
                 return true
             }
         })
-        openDesktopEntry()
+        if (!earlyEntry) openDesktopEntry()
         // Wait for the 780ms SplashScreen AVD animation to finish before showing the seamless transition.
-        decor.postDelayed(startupHint, 900)
+        // On Pie the first Compose render of the optional hint can consume
+        // the UI thread just as the verified desktop session is delivered.
+        decor.postDelayed(startupHint, if (android.os.Build.VERSION.SDK_INT == 28) 1600L else 900L)
     }
 
     override fun onResume() { super.onResume(); launcherResumed = true; continueDesktopEntry() }
@@ -246,10 +300,9 @@ class LauncherActivity : ComponentActivity() {
     }
     private fun recoveryCommand(vararg args: String): String {
         val exe = File(filesDir, ".speedbackup/tools/speednative")
-        val command = "export SPEEDBACKUP_HOST_USER=${android.os.Process.myUid() / 100000}; " +
+        val hostUser = android.os.Process.myUid() / 100000
+        return "SPEEDBACKUP_HOST_USER=$hostUser /system/bin/timeout -k 2 45 " +
             quote(exe.absolutePath) + " speedscan console-recover " + args.joinToString(" ") { quote(it) }
-        val bounded = "/system/bin/timeout -k 2 45 /system/bin/sh -c " + quote(command)
-        return wrapGlobalMount(bounded)
     }
     private fun prepareRecovery() {
         if (checking) return
@@ -302,10 +355,13 @@ class LauncherActivity : ComponentActivity() {
         recoveryConfirmation = null
         lastLaunchError = null
         val generation = ++launchGeneration
+        val gate = java.util.concurrent.CompletableFuture<String>()
+        active = gate
         pendingDiagnostic = null
         diagnosticFile = null
         shareWhenReady = false
         handingOff = false
+        val entryAt = android.os.SystemClock.elapsedRealtime()
         val apk = applicationInfo.sourceDir
         val release = packageManager.getPackageInfo(packageName, 0).lastUpdateTime.toString()
         val hostUser = android.os.Process.myUid() / 100000
@@ -332,83 +388,50 @@ class LauncherActivity : ComponentActivity() {
         Thread({
             try {
                 val shell = checkedRootShell()
+                val rootAt = android.os.SystemClock.elapsedRealtime()
                 runOnUiThread { handingOff = true; rootFailureVisible = false }
                 attempt.rootAvailable = true
                 val appearance=NativeAppearance(this)
-                val command = """
-                    (
-                    ${deploymentScript(filesDir,apk,release,hostUser,false)}
-                    if [ ! -e "${'$'}config" ]; then
-                        if [ -f "${'$'}legacy_config" ] && [ ! -L "${'$'}legacy_config" ]; then
-                            "${'$'}tools/speednative" speedscan conf migrate-to-json "${'$'}legacy_config" "${'$'}config" || exit 1
-                            chmod 600 "${'$'}config" || exit 1
-                            mv -f "${'$'}legacy_config" "${'$'}legacy_config.migrated" 2>/dev/null || :
-                        else
-                            # Some ROMs append scheduler diagnostics to unzip stdout.
-                            # Extract the file itself so only archive bytes reach the JSON parser.
-                            (
-                                template_dir="${'$'}(mktemp -d "${'$'}base/config.XXXXXXXX")" || exit 1
-                                trap 'rm -rf "${'$'}template_dir"' EXIT
-                                ${backendUnzip("template_dir", "assets/backend/backup_settings.json", deployed = true)}
-                                template="${'$'}template_dir/assets/backend/backup_settings.json"
-                                [ -f "${'$'}template" ] && [ ! -L "${'$'}template" ] && [ -s "${'$'}template" ] || exit 1
-                                "${'$'}tools/speednative" speedscan conf set-user "${'$'}template" "$hostUser" || exit 1
-                                chmod 600 "${'$'}template" || exit 1
-                                mv "${'$'}template" "${'$'}config"
-                            ) || exit 1
-                        fi
-                    fi
-                    work=../work
-                    [ ! -L "${'$'}work" ] && mkdir -p "${'$'}work" || exit 1
-                    (
-                        if [ -e "${'$'}service_lock" ]; then
-                            [ ! -L "${'$'}service_lock" ] && [ -f "${'$'}service_lock" ] || exit 1
-                            exec 9<"${'$'}service_lock"
-                            flock -xn 0 <&9 || exit 0
-                        fi
-                        [ -d ../backend ] || exit 0
-                        [ ! -L ../backend ] || exit 1
-                        cd ../backend
-                        if [ -e deploy.lock ]; then
-                            [ ! -L deploy.lock ] && [ -f deploy.lock ] || exit 1
-                            exec 7<deploy.lock
-                            flock -xn 0 <&7 || exit 0
-                        fi
-                        for previous in ${'$'}(ls -d release-* 2>/dev/null | sort -t- -k2,2nr); do
-                            stamp=${'$'}{previous#release-}
-                            case ${'$'}stamp in ''|*[!0-9]*) continue ;; esac
-                            [ ! -L "${'$'}previous" ] && [ -d "${'$'}previous" ] || continue
-                            for src in "${'$'}previous"/* "${'$'}previous"/.[!.]* "${'$'}previous"/..?*; do
-                                [ -e "${'$'}src" ] || [ -L "${'$'}src" ] || continue
-                                name=${'$'}{src##*/}
-                                case ${'$'}name in tools|start.sh|backup_settings.conf|backup_settings.json) continue ;; esac
-                                dest="${'$'}work/${'$'}name"
-                                if [ -e "${'$'}dest" ] || [ -L "${'$'}dest" ] || [ -L "${'$'}src" ]; then
-                                    saved="../recovered/${'$'}previous"
-                                    [ ! -L ../recovered ] && [ ! -L "${'$'}saved" ] && mkdir -p "${'$'}saved" || exit 1
-                                    dest="${'$'}saved/${'$'}name"
-                                    suffix=0
-                                    while [ -e "${'$'}dest" ] || [ -L "${'$'}dest" ]; do
-                                        suffix=${'$'}((suffix + 1))
-                                        dest="${'$'}saved/${'$'}name.${'$'}suffix"
-                                    done
-                                fi
-                                mv "${'$'}src" "${'$'}dest" || { echo '舊工作檔搬移未完成，保留原檔待下次重試' >&2; exit 0; }
-                            done
-                            rm -rf "./${'$'}previous"
-                        done
-                        rm -f deploy.lock
-                        cd ..
-                        rmdir backend 2>/dev/null || :
-                    )
-                    "${'$'}tools/speednative" speedscan appearance-import ${quote(appearance.legacyValues(true).toString())} ${quote(appearance.legacyValues(false).toString())}
-                    export SPEEDBACKUP_SHARED_CONFIG=${quote(File(filesDir,"backup_settings.json").absolutePath)}
-                    ${quote(File(filesDir,".speedbackup/tools/speednative").absolutePath)} speedscan console-start "${'$'}PWD/start.sh" 8>&-
-                    )
-                """.trimIndent()
-                // APatch and some KernelSU Next setups can grant UID 0 while retaining the calling app's mount namespace.
-                val launch = wrapGlobalMount(command)
-                val result = shell.newJob().add(launch).to(lines, lines).exec()
+                val imported=quote(appearance.legacyValues(true).toString())
+                val legacy=quote(appearance.legacyValues(false).toString())
+                val launchedAt = android.os.SystemClock.elapsedRealtime()
+                android.util.Log.i("SpeedBackupNative", "LAUNCH_PREP root_ms=${rootAt-entryAt} appearance_ms=${launchedAt-rootAt}")
+                val stamp = quote("release-"+release)
+                val stdout = ArrayList<String>()
+                val warm = runCatching { nativeHandle(filesDir) }.getOrNull()?.use { handle ->
+                    val path = handle.nativePath()
+                    val verified = runCatching {
+                        if (android.system.Os.fstat(handle.fileDescriptor).st_size != BuildConfig.NATIVE_BYTES) {
+                            false
+                        } else {
+                            val digest = ArrayList<String>()
+                            val probe = shell.newJob().add("/system/bin/toybox sha256sum $path")
+                                .to(digest, ArrayList<String>()).exec()
+                            matchesBundledNative(probe.code, digest, path, BuildConfig.NATIVE_SHA256)
+                        }
+                    }.getOrDefault(false)
+                    if (!verified) {
+                        android.util.Log.i("SpeedBackupNative", "launcher preflight=bundled-backend-required")
+                        return@use null
+                    }
+                    val cmd = "SPEEDBACKUP_DESKTOP_HANDOFF=1 SPEEDBACKUP_HOST_USER=$hostUser ${handle.nativePath()} speedscan launch-current $stamp $imported $legacy"
+                    shell.newJob().add(cmd).to(stdout,lines).exec()
+                }
+                // 75 is a preflight miss. Never replay after a console has been contacted.
+                val result = if (needsBootstrap(warm?.code, stdout, lines)) {
+                    stdout.clear()
+                    val cold = "SPEEDBACKUP_DESKTOP_HANDOFF=1 ${bootstrap(apk,hostUser)} launch $stamp $imported $legacy"
+                    shell.newJob().add(cold).to(stdout,lines).exec()
+                } else checkNotNull(warm)
+                val replies = stdout.filter { it.startsWith("DESKTOP_READY ") }
+                val host = replies.singleOrNull()?.removePrefix("DESKTOP_READY ").orEmpty()
+                val valid = endpoint.matches(host)
+                gate.complete(if (result.isSuccess && valid) host else "")
+                check(replies.isEmpty() || valid) { "後端啟動回覆格式錯誤" }
+                lines.filter { it.matches(Regex("LAUNCH_(CURRENT|STAGES)( [a-z_]+=[0-9]+)+")) }
+                    .forEach { android.util.Log.i("SpeedBackupNative",it) }
+                val current = lines.any { it.startsWith("LAUNCH_CURRENT console_ms=") }
+                android.util.Log.i("SpeedBackupNative", "launcher current=$current backendMs=${android.os.SystemClock.elapsedRealtime()-launchedAt} rc=${result.code}")
                 attempt.finished(result.code)
                 check(result.isSuccess) { lines.takeLast(6).joinToString("\n").take(1024).ifBlank { "後端啟動失敗 (${result.code})" } }
                 appearance.finishImport()
@@ -424,6 +447,7 @@ class LauncherActivity : ComponentActivity() {
                     }, 4000)
                 }
             } catch (e: Exception) {
+                gate.complete("")
                 attempt.failure(if (e is RootAccessFailure) "launcher_root_unavailable" else "launcher_exit_failed")
                 val manager = if (e is RootAccessFailure) SuManager.detect() else null
                 runOnUiThread { if (!isFinishing && !isDestroyed) {
@@ -441,4 +465,22 @@ class LauncherActivity : ComponentActivity() {
             }
         }, "speedbackup-launch").start()
     }
+}
+
+/** Non-exported, main-process Binder bridge. Only the verified root Dex can submit a session. */
+class DesktopHandoffProvider : android.content.ContentProvider() {
+    override fun onCreate() = true
+    override fun call(method: String, arg: String?, extras: Bundle?): Bundle {
+        if (android.os.Binder.getCallingUid() != 0 || method != "launch" || extras == null)
+            throw SecurityException("desktop caller")
+        val accepted = runCatching { LauncherActivity.deliver(extras) }.getOrDefault(false)
+        return Bundle().apply { putBoolean("accepted", accepted) }
+    }
+    override fun query(uri: android.net.Uri, projection: Array<out String>?, selection: String?,
+        selectionArgs: Array<out String>?, sortOrder: String?): android.database.Cursor? = null
+    override fun insert(uri: android.net.Uri, values: android.content.ContentValues?): android.net.Uri? = null
+    override fun delete(uri: android.net.Uri, selection: String?, selectionArgs: Array<out String>?) = 0
+    override fun update(uri: android.net.Uri, values: android.content.ContentValues?, selection: String?,
+        selectionArgs: Array<out String>?) = 0
+    override fun getType(uri: android.net.Uri): String? = null
 }

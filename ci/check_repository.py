@@ -37,8 +37,8 @@ def git(*args):
 
 def verify_runtime(directory):
     require(not (directory / 'jq').exists(), 'Retired runtime tool must be removed: tools/jq')
-    script = (directory / 'tools.sh').read_bytes().decode('utf-8')
-    require('\r' not in script, 'tools.sh must use LF')
+    for obsolete in ("cmd", "tools.sh"):
+        require(not (directory / obsolete).exists(), f"Retired runtime tool: {obsolete}")
     entries = parse_manifest(MANIFEST.read_bytes())
     verify_files(directory, entries)
     host = json.loads((ROOT / 'webview/embedded/metadata.json').read_text(encoding='utf-8'))
@@ -52,7 +52,7 @@ def verify_runtime(directory):
 def check_diagnostic_capabilities():
     """Reject stale startup gates before they can ship and block first launch."""
     subprocess.run([sys.executable, str(ROOT / 'ci/generate_capabilities.py'), '--check'], check=True)
-    rust = (ROOT / 'rust/src/json_caps.rs').read_text(encoding='utf-8')
+    rust = (ROOT / 'rust/src/storage/json_caps.rs').read_text(encoding='utf-8')
     contract = re.search(r'const CAPS_DIAGNOSTIC:.*?=\s*&\[(.*?)\];', rust, re.S)
     require(contract is not None, 'Missing Rust diagnostic capability contract')
     declared = re.findall(r'"([^"]+)"', contract.group(1))
@@ -78,8 +78,8 @@ def check_device_keys():
 def check_freezer_capabilities():
     native = (ROOT / 'rust/src/bin/cgfreezer.rs').read_text(encoding='utf-8')
     declared = set(re.search(r'const CAPS: &str = "([^"]+)"', native).group(1).split(','))
-    shell = (ROOT / 'tools/tools.sh').read_text(encoding='utf-8')
-    required = set(re.search(r'^SPEEDBACKUP_CGROUP_FREEZER_REQUIRED_CAPS="([^"]+)"', shell, re.M).group(1).split())
+    shell = (ROOT / 'rust/src/runtime/controller.rs').read_text(encoding='utf-8')
+    required = set(re.search(r'^const REQUIRED_FREEZE:\s*&str\s*=\s*"([^"]+)"', shell, re.M).group(1).split())
     # Every added native token must be consciously classified as a startup
     # requirement or as an optional diagnostic/legacy interface.
     optional = set('backend-probe binder-freeze binder-info cgroup-v1-freezer cgroup-v2-events check-root '
@@ -89,9 +89,6 @@ def check_freezer_capabilities():
                    'uid-cache uid-wchan-v1'.split())
     require(required <= declared, f'Freezer startup requirements not declared: {sorted(required-declared)}')
     require(declared == required | optional, f'Unclassified or stale freezer capabilities: {sorted(declared ^ (required | optional))}')
-    diagnostic = (ROOT / 'tools/dex_check.sh').read_text(encoding='utf-8')
-    checked = set(re.search(r'for _cg_need in ([^;]+); do', diagnostic).group(1).split())
-    require(required <= checked, f'Freezer requirements absent from dex_check: {sorted(required-checked)}')
     print(f'Freezer capability contract: {len(required)} gated, {len(optional)} optional')
 
 
@@ -151,10 +148,6 @@ def check_versions():
                 'netwatch', 'procwait', 'speedscan', 'uidexec', 'unixsock'}
     require(required == values.keys(), 'Missing or unknown component version keys')
     require((ROOT / 'VERSION').read_text().strip() == values['build'], 'VERSION differs from build')
-    script = (ROOT / 'tools/tools.sh').read_text(encoding='utf-8')
-    require(f'speedbackup_script_version="{values["script"]}"' in script, 'Script function version differs')
-    if re.search(r'(?m)^speedbackup_patch_build=', script):
-        require(f'speedbackup_patch_build="{values["build"]}"' in script, 'Script build version differs')
     for name in ('rust/build.rs', 'read_versions.ps1', 'sync_version.ps1', 'sync_artifacts.ps1', 'dex/release-version.properties'):
         require((ROOT / name).is_file(), f'Missing version build input: {name}')
     dex_versions = dict(line.split('=', 1) for line in
@@ -162,9 +155,6 @@ def check_versions():
                         if line.strip() and not line.lstrip().startswith('#'))
     require(dex_versions.get('version') == values['dex'] and
             dex_versions.get('build') == values['build'], 'Dex component/build version differs')
-    self_check = (ROOT / 'tools/dex_check.sh').read_text(encoding='utf-8')
-    require(f'DEX_CHECK_VERSION="{values["script"]}"' in self_check and
-            f'DEX_CHECK_BUILD="{values["build"]}"' in self_check, 'Self-check component/build version differs')
     cargo = tomllib.loads((ROOT / 'rust/Cargo.toml').read_text(encoding='utf-8'))
     require(cargo['package']['version'] == f'{int(values["build"][1:])}.0.0', 'Cargo build version differs')
     host = json.loads((ROOT / 'webview/embedded/metadata.json').read_text(encoding='utf-8'))
@@ -190,13 +180,13 @@ def check_versions():
 
 
 def check(shells=False):
+    subprocess.run([sys.executable, '-X', 'utf8', str(ROOT / 'tests/native_language_test.py')], check=True)
     subprocess.run([sys.executable, str(ROOT / 'ci/generate_opencc_phrases.py'), '--check'], check=True)
-    subprocess.run([sys.executable, str(ROOT / 'ci/generate_script_roundtrip.py'), '--check'], check=True)
     subprocess.run([sys.executable, str(ROOT / "ci/check_whitespace.py"), "--repository"], check=True)
     names = git('ls-files', '-z').decode('utf-8').rstrip('\0').split('\0')
     deleted = set(git('ls-files', '--deleted', '-z').decode('utf-8').rstrip('\0').split('\0'))
     names = [name for name in names if name not in deleted]
-    for name in ['start.sh', 'tools/tools.sh', 'tools/dex_check.sh', 'tools/soc.json',
+    for name in ['tools/soc.json',
                  'rust/Cargo.toml', 'rust/Cargo.lock', 'rust/src/main.rs', 'rust/build.ps1',
                  'dex/build_dex.ps1', 'dex/gradlew', 'dex/gradlew.bat',
                  'dex/gradle/wrapper/gradle-wrapper.jar', 'dex/gradle/wrapper/gradle-wrapper.properties']:
@@ -221,6 +211,9 @@ def check(shells=False):
     for package in packages:
         if package.get('source', '').startswith(('registry+', 'git+')):
             vendor = ROOT / 'rust/vendor' / package['name']
+            numbered = vendor.with_name(f"{package['name']}-{package['version']}")
+            if numbered.is_dir():
+                vendor = numbered
             require((vendor / '.cargo-checksum.json').is_file(), f"Missing vendored crate: {package['name']}")
             meta = tomllib.loads((vendor / 'Cargo.toml').read_text(encoding='utf-8'))
             require(meta['package']['version'] == package['version'], f"Vendored crate version differs: {package['name']}")
@@ -267,8 +260,8 @@ def package():
     require(native_info['ndk'] == config['ndk'] and native_info['api'] == config['android_api'], 'Unexpected NDK/API build metadata')
     check_versions()
     apk = ROOT / 'webview/embedded/speedbackup-webview.apk'
-    expected = {'tools/' + n for n in REQUIRED_TOOLS | {'tools.sh', 'soc.json'}}
-    expected.update({'start.sh', 'backup_settings.json'})
+    expected = {'tools/' + n for n in REQUIRED_TOOLS | {'soc.json'}}
+    expected.update({'backup_settings.json'})
     with zipfile.ZipFile(apk) as archive:
         verify_apk(archive, parse_manifest(MANIFEST.read_bytes()))
         require(archive.testzip() is None, 'APK CRC failure')

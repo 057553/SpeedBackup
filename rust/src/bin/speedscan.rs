@@ -1,74 +1,124 @@
-#[path = "../daemon_health.rs"]
-pub(crate) mod daemon_health;
-#[path = "../schedule.rs"]
-mod schedule;
-#[path = "../remote_probe.rs"]
-mod remote_probe;
-#[path = "../tcp_scan.rs"]
-mod tcp_scan;
-#[path = "../remote_health.rs"]
-mod remote_health;
-#[path = "../diagnostic_session.rs"]
-mod diagnostic_session;
-#[path = "../crash_diagnostics.rs"]
+#[path = "../runtime/controller.rs"]
+pub(crate) mod controller;
+#[path = "../runtime/crash_diagnostics.rs"]
 mod crash_diagnostics;
-#[path = "../operation_result.rs"]
-mod operation_result;
-#[path = "../remote_control.rs"]
-mod remote_control;
-#[path = "../runtime_conf.rs"]
-mod runtime_conf;
-#[path = "../debug_archive.rs"]
+#[path = "../runtime/daemon_health.rs"]
+pub(crate) mod daemon_health;
+#[path = "../runtime/debug_archive.rs"]
 mod debug_archive;
-#[path = "../terminal_host.rs"]
-mod terminal_host;
-#[path = "../opencc.rs"]
+#[path = "../runtime/diagnostic_session.rs"]
+pub(crate) mod diagnostic_session;
+#[path = "../storage/local_clock.rs"]
+mod local_clock;
+#[path = "../runtime/operation_result.rs"]
+mod operation_result;
+#[path = "../remote/remote_control.rs"]
+pub(crate) mod remote_control;
+#[path = "../remote/remote_health.rs"]
+pub(crate) mod remote_health;
+#[path = "../remote/remote_link.rs"]
+pub(crate) mod remote_link;
+#[path = "../remote/remote_probe.rs"]
+mod remote_probe;
+#[path = "../runtime/runtime_conf.rs"]
+mod runtime_conf;
+#[path = "../runtime/schedule.rs"]
+mod schedule;
+#[path = "../remote/smb_runtime.rs"]
+mod smb_runtime;
+#[path = "../remote/tcp_scan.rs"]
+mod tcp_scan;
+pub(crate) use debug_archive::session_log;
+#[path = "../storage/backup_helpers.rs"]
+mod backup_helpers;
+#[path = "../ui/opencc.rs"]
 pub(crate) mod opencc;
+#[path = "../runtime/process_helpers.rs"]
+mod process_helpers;
+#[path = "../remote/remote_helpers.rs"]
+pub(crate) mod remote_helpers;
+#[path = "../remote/remote_ops.rs"]
+mod remote_ops;
+#[path = "../storage/restore_helpers.rs"]
+mod restore_helpers;
+#[path = "../runtime/run_scope.rs"]
+mod run_scope;
+#[path = "../runtime/shell_helpers.rs"]
+pub(crate) mod shell_helpers;
+#[path = "../ui/terminal_host.rs"]
+mod terminal_host;
 fn media_list_has(path: &str, needle: &[u8]) -> std::io::Result<bool> {
     use std::io::{BufRead, Read};
     let unsupported = || std::io::Error::other("legacy_media_lookup");
-    if !std::fs::metadata(path)?.is_file() { return Err(unsupported()); }
+    if !std::fs::metadata(path)?.is_file() {
+        return Err(unsupported());
+    }
     let file = std::fs::File::open(path)?;
-    if !file.metadata()?.is_file() { return Err(unsupported()); }
+    if !file.metadata()?.is_file() {
+        return Err(unsupported());
+    }
     let mut reader = std::io::BufReader::new(file);
     let mut row = Vec::new();
     loop {
         row.clear();
-        let n = Read::by_ref(&mut reader).take(65537).read_until(b'\n', &mut row)?;
-        if n == 0 { return Ok(false); }
-        if n > 65536 || row.contains(&0) { return Err(unsupported()); }
-        if row.last() == Some(&b'\n') { row.pop(); }
-        if row == needle { return Ok(true); }
+        let n = Read::by_ref(&mut reader)
+            .take(65537)
+            .read_until(b'\n', &mut row)?;
+        if n == 0 {
+            return Ok(false);
+        }
+        if n > 65536 || row.contains(&0) {
+            return Err(unsupported());
+        }
+        if row.last() == Some(&b'\n') {
+            row.pop();
+        }
+        if row == needle {
+            return Ok(true);
+        }
     }
 }
-
 
 // Preserve the shell's ordered live lookups, including a separate final read.
 // No list cache. Escapes, binary rows, nonregular files and oversized rows
 // decline to the original awk path rather than approximating its semantics.
-fn media_entry_plan_value(path: &str, entry: &str) -> std::io::Result<(char,bool)> {
+fn media_entry_plan_value(path: &str, entry: &str) -> std::io::Result<(char, bool)> {
     if entry.is_empty() || !entry.bytes().all(|b| (32..=126).contains(&b) && b != 92) {
         return Err(std::io::Error::other("legacy_media_lookup"));
     }
 
-        let (kind, payload) = if entry.ends_with(".tar") || entry.ends_with(".tar.zst") {
-            ('E', entry.to_owned())
+    let (kind, payload) = if entry.ends_with(".tar") || entry.ends_with(".tar.zst") {
+        ('E', entry.to_owned())
+    } else {
+        let tar = format!("{entry}.tar");
+        let zst = format!("{entry}.tar.zst");
+        if std::fs::metadata(path)
+            .map(|m| m.len() > 0)
+            .unwrap_or(false)
+        {
+            if media_list_has(path, tar.as_bytes())? {
+                ('T', tar)
+            } else if media_list_has(path, zst.as_bytes())? {
+                ('Z', zst)
+            } else {
+                ('T', tar)
+            }
         } else {
-            let tar = format!("{entry}.tar");
-            let zst = format!("{entry}.tar.zst");
-            if std::fs::metadata(path).map(|m| m.len() > 0).unwrap_or(false) {
-                if media_list_has(path, tar.as_bytes())? { ('T', tar) }
-                else if media_list_has(path, zst.as_bytes())? { ('Z', zst) }
-                else { ('T', tar) }
-            } else { ('T', tar) }
-        };
-        Ok((kind, media_list_has(path, payload.as_bytes())?))
-
+            ('T', tar)
+        }
+    };
+    Ok((kind, media_list_has(path, payload.as_bytes())?))
 }
 fn media_entry_plan(path: &str, entry: &str) -> i32 {
     use std::io::Write;
-    match media_entry_plan_value(path,entry) {
-        Ok((kind,keep)) => if writeln!(std::io::stdout().lock(), "M1:{kind}:{}",u8::from(keep)).is_ok(){0}else{2},
+    match media_entry_plan_value(path, entry) {
+        Ok((kind, keep)) => {
+            if writeln!(std::io::stdout().lock(), "M1:{kind}:{}", u8::from(keep)).is_ok() {
+                0
+            } else {
+                2
+            }
+        }
         Err(_) => 2,
     }
 }
@@ -78,18 +128,41 @@ fn media_entry_plan(path: &str, entry: &str) -> i32 {
 fn media_selected_plan(keys: &str, stem: &str, payload: &str, remote: &str) -> i32 {
     use std::io::Write;
     // Restrict to unambiguously nonnumeric awk strings (including hex/NaN/Inf).
-    let supported = |s: &str| s.as_bytes().first().map(|b| b.is_ascii_alphabetic() || *b == b'_').unwrap_or(false)
-        && s.bytes().all(|b| (32..=126).contains(&b) && b != 92)
-        && !s.to_ascii_lowercase().starts_with("nan") && !s.to_ascii_lowercase().starts_with("inf");
-    if !supported(stem) || !supported(payload) { return 2; }
+    let supported = |s: &str| {
+        s.as_bytes()
+            .first()
+            .map(|b| b.is_ascii_alphabetic() || *b == b'_')
+            .unwrap_or(false)
+            && s.bytes().all(|b| (32..=126).contains(&b) && b != 92)
+            && !s.to_ascii_lowercase().starts_with("nan")
+            && !s.to_ascii_lowercase().starts_with("inf")
+    };
+    if !supported(stem) || !supported(payload) {
+        return 2;
+    }
     let result = (|| -> std::io::Result<char> {
-        if !std::fs::metadata(keys).map(|m| m.len() > 0).unwrap_or(false) { return Ok('K'); }
-        if !media_list_has(keys, stem.as_bytes())? { return Ok('K'); }
-        if !remote.is_empty() && !media_list_has(remote, payload.as_bytes())? { return Ok('R'); }
+        if !std::fs::metadata(keys)
+            .map(|m| m.len() > 0)
+            .unwrap_or(false)
+        {
+            return Ok('K');
+        }
+        if !media_list_has(keys, stem.as_bytes())? {
+            return Ok('K');
+        }
+        if !remote.is_empty() && !media_list_has(remote, payload.as_bytes())? {
+            return Ok('R');
+        }
         Ok('Y')
     })();
     match result {
-        Ok(status) => if writeln!(std::io::stdout().lock(), "S1:{status}").is_ok() { 0 } else { 2 },
+        Ok(status) => {
+            if writeln!(std::io::stdout().lock(), "S1:{status}").is_ok() {
+                0
+            } else {
+                2
+            }
+        }
         Err(_) => 2,
     }
 }
@@ -101,111 +174,165 @@ fn proc_fd_no_termux(args: &[String]) -> i32 {
     use std::os::unix::fs::MetadataExt;
     let check = (|| -> std::io::Result<(usize, usize)> {
         let bad = || std::io::Error::other("unreadable_or_changed_process");
-        if args.len()!=1 {return Err(bad());}
-        let pid=args[0].parse::<u32>().map_err(|_|bad())?;
-        if pid<=1 {return Err(bad());}
-        let root=std::path::PathBuf::from(format!("/proc/{pid}"));
-        let identity = || -> std::io::Result<(u32,String)> {
-            let stat=std::fs::read_to_string(root.join("stat"))?;
-            let tail=speedbackup_native_rs::proc_stat::split(&stat).ok_or_else(bad)?.1;
-            let start=tail.split_whitespace().nth(19).ok_or_else(bad)?;
-            Ok((std::fs::metadata(&root)?.uid(),start.to_string()))
+        if args.len() != 1 {
+            return Err(bad());
+        }
+        let pid = args[0].parse::<u32>().map_err(|_| bad())?;
+        if pid <= 1 {
+            return Err(bad());
+        }
+        let root = std::path::PathBuf::from(format!("/proc/{pid}"));
+        let identity = || -> std::io::Result<(u32, String)> {
+            let stat = std::fs::read_to_string(root.join("stat"))?;
+            let tail = speedbackup_native_rs::proc_stat::split(&stat)
+                .ok_or_else(bad)?
+                .1;
+            let start = tail.split_whitespace().nth(19).ok_or_else(bad)?;
+            Ok((std::fs::metadata(&root)?.uid(), start.to_string()))
         };
-        let before=identity()?;
-        let mut checked=0;let mut vanished=0;
+        let before = identity()?;
+        let mut checked = 0;
+        let mut vanished = 0;
         for entry in std::fs::read_dir(root.join("fd"))? {
-            let entry=entry?;
-            if checked+vanished>=65536 {return Err(bad());}
+            let entry = entry?;
+            if checked + vanished >= 65536 {
+                return Err(bad());
+            }
             match std::fs::read_link(entry.path()) {
-                Ok(target)=>{
-                    if target.as_os_str().as_bytes().windows(10).any(|x|x==b"com.termux") {
+                Ok(target) => {
+                    if target
+                        .as_os_str()
+                        .as_bytes()
+                        .windows(10)
+                        .any(|x| x == b"com.termux")
+                    {
                         return Err(std::io::Error::other("termux_dependency"));
                     }
-                    checked+=1;
-                },
-                Err(e) if e.kind()==std::io::ErrorKind::NotFound => {
+                    checked += 1;
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
                     match std::fs::symlink_metadata(entry.path()) {
-                        Err(e) if e.kind()==std::io::ErrorKind::NotFound => vanished+=1,
-                        _=>return Err(bad()),
+                        Err(e) if e.kind() == std::io::ErrorKind::NotFound => vanished += 1,
+                        _ => return Err(bad()),
                     }
-                },
-                Err(_)=>return Err(bad()),
+                }
+                Err(_) => return Err(bad()),
             }
         }
-        if identity()?!=before {return Err(bad());}
-        Ok((checked,vanished))
+        if identity()? != before {
+            return Err(bad());
+        }
+        Ok((checked, vanished))
     })();
     match check {
-        Ok((checked,vanished))=>{println!("PROC_FD_GUARD safe=true checked={checked} vanished={vanished}");0},
-        Err(e)=>{eprintln!("PROC_FD_GUARD safe=false reason={e}");1}
+        Ok((checked, vanished)) => {
+            println!("PROC_FD_GUARD safe=true checked={checked} vanished={vanished}");
+            0
+        }
+        Err(e) => {
+            eprintln!("PROC_FD_GUARD safe=false reason={e}");
+            1
+        }
     }
 }
-#[path = "../internal_tree.rs"]
-mod internal_tree;
-#[path = "../external_tree.rs"]
-mod external_tree;
-#[path = "../device_flash.rs"]
+#[path = "../ui/applist_web.rs"]
+pub(crate) mod applist_web;
+#[path = "../android/device_flash.rs"]
 mod device_flash;
-#[path = "../device_ram.rs"]
+#[path = "../android/device_ram.rs"]
 mod device_ram;
-#[path = "../publish_file.rs"]
-mod publish_file;
-#[path = "../applist_web.rs"]
-mod applist_web;
-#[path = "../web_settings.rs"]
-mod web_settings;
-#[path = "../stream_bench.rs"]
-mod stream_bench;
-#[path = "../command_lifecycle.rs"]
-mod command_lifecycle;
-#[path = "../backup_run.rs"]
-mod backup_run;
-#[path = "../prescan_rows.rs"]
-mod prescan_rows;
-#[path = "../live_query.rs"]
-mod live_query;
-#[path = "../remote_maps.rs"]
-mod remote_maps;
-#[path = "../debug_consolidate.rs"]
-mod debug_consolidate;
-#[path = "../payload_stats.rs"]
-mod payload_stats;
-#[path = "../profile.rs"]
-mod profile;
-#[path = "../restore_apk_inventory.rs"]
-mod restore_apk_inventory;
-#[path = "../restore_catalog.rs"]
-mod restore_catalog;
-#[path = "../restore_summary.rs"]
-mod restore_summary;
-#[path = "../restore_facts_ops.rs"]
-mod restore_facts_ops;
-#[path = "../restore_safety.rs"]
-mod restore_safety;
-#[path = "../android_policy.rs"]
+#[path = "../android/device_startup.rs"]
+mod device_startup;
+#[path = "../storage/external_tree.rs"]
+mod external_tree;
+#[path = "../storage/internal_tree.rs"]
+mod internal_tree;
+#[path = "../storage/publish_file.rs"]
+pub(crate) mod publish_file;
+pub(crate) use applist_web::terminal_text;
+#[path = "../guard/android_policy.rs"]
 mod android_policy;
+#[path = "../storage/archive_pipeline.rs"]
+mod archive_pipeline;
+#[path = "../storage/archive_receipts.rs"]
+mod archive_receipts;
+#[path = "../storage/backup_pool.rs"]
+mod backup_pool;
+#[path = "../storage/backup_run.rs"]
+mod backup_run;
+#[path = "../runtime/command_lifecycle.rs"]
+pub(crate) mod command_lifecycle;
+#[path = "../runtime/debug_consolidate.rs"]
+mod debug_consolidate;
+#[path = "../ui/live_query.rs"]
+mod live_query;
+#[path = "../storage/ordered_stat.rs"]
+mod ordered_stat;
+#[path = "../storage/payload_stats.rs"]
+mod payload_stats;
+#[path = "../android/pm_install.rs"]
+mod pm_install;
+#[path = "../storage/prescan_read.rs"]
+mod prescan_read;
+#[path = "../storage/prescan_rows.rs"]
+mod prescan_rows;
+#[path = "../storage/profile.rs"]
+mod profile;
+#[path = "../ui/progress_steps.rs"]
+mod progress_steps;
+#[path = "../remote/remote_inventory.rs"]
+mod remote_inventory;
+#[path = "../remote/remote_maps.rs"]
+mod remote_maps;
+#[path = "../storage/restore_apk_inventory.rs"]
+mod restore_apk_inventory;
+#[path = "../storage/restore_catalog.rs"]
+mod restore_catalog;
+#[path = "../storage/restore_facts_ops.rs"]
+mod restore_facts_ops;
+#[path = "../storage/restore_report.rs"]
+mod restore_report;
+#[path = "../guard/restore_safety.rs"]
+mod restore_safety;
+#[path = "../storage/restore_summary.rs"]
+mod restore_summary;
+#[path = "../remote/smb_groups.rs"]
+mod smb_groups;
+#[path = "../remote/stream_bench.rs"]
+mod stream_bench;
+#[path = "../remote/upload_ledger.rs"]
+mod upload_ledger;
+#[path = "../remote/upload_manifest.rs"]
+mod upload_manifest;
+#[path = "../remote/upload_targets.rs"]
+mod upload_targets;
+#[path = "../ui/web_settings.rs"]
+mod web_settings;
+#[path = "../remote/webdav_plan.rs"]
+mod webdav_plan;
 pub(crate) use android_policy::FileContextCache;
-#[path = "../external_policy.rs"]
+#[path = "../guard/external_policy.rs"]
 mod external_policy;
-#[path = "../restore_package_maps.rs"]
+#[path = "../storage/restore_package_maps.rs"]
 mod restore_package_maps;
-#[path = "../tar_source.rs"]
+#[path = "../storage/tar_source.rs"]
 mod tar_source;
 use speedbackup_native_rs::*;
-#[path = "../local_backup_manage.rs"]
+#[path = "../storage/local_backup_manage.rs"]
 mod local_backup_manage;
-#[path = "../local_bundle.rs"]
+pub(crate) use local_backup_manage::{move_new as move_new_directory, renameat2_noreplace};
+#[path = "../storage/local_bundle.rs"]
 mod local_bundle;
-#[path = "../orphan_plan.rs"]
+#[path = "../remote/orphan_plan.rs"]
 mod orphan_plan;
-#[path = "../restore_manifest.rs"]
+#[path = "../storage/restore_manifest.rs"]
 mod restore_manifest;
-#[path = "../tar_input.rs"]
+#[path = "../storage/tar_input.rs"]
 mod tar_input;
-#[path = "../workflow.rs"]
+#[path = "../runtime/workflow.rs"]
 mod workflow;
 use std::collections::{BTreeMap, HashMap, HashSet};
-#[path = "../restore_item.rs"]
+#[path = "../storage/restore_item.rs"]
 mod restore_item;
 
 use std::env;
@@ -214,7 +341,7 @@ use std::fs::{self, File, OpenOptions};
 use std::io::{self, BufRead, BufReader, BufWriter, Read, Write};
 use std::os::raw::{c_char, c_int, c_ulong};
 use std::os::unix::ffi::OsStrExt;
-use std::os::unix::fs::{MetadataExt, PermissionsExt};
+use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
@@ -259,7 +386,14 @@ impl ChangeFingerprint {
     }
 }
 
+#[derive(Clone, Copy)]
+enum FilePrefix {
+    Outside,
+    Single,
+    Inside { len: usize, parent_matches: bool },
+}
 struct DirTar {
+    prefix: FilePrefix,
     idx: usize,
     root: PathBuf,
     external: bool,
@@ -275,42 +409,72 @@ impl DirTar {
             Ok(p) => p,
             Err(_) => return,
         };
-        self.add_relative(rel, None, meta);
-    }
-    fn add_file(&mut self, dir: &Path, name: &[u8], meta: &fs::Metadata) {
-        if self.root.parent() == Some(dir)
-            && self.root.file_name().map(|n| n.as_bytes()) == Some(name)
-        {
-            self.add_relative(Path::new(""), None, meta);
-        } else if let Ok(rel) = dir.strip_prefix(&self.root) {
-            self.add_relative(rel, Some(name), meta);
+        if self.prepare_member(rel) {
+            self.account(meta);
         }
     }
-    fn add_relative(&mut self, rel: &Path, leaf: Option<&[u8]>, meta: &fs::Metadata) {
-        use std::os::unix::fs::FileTypeExt;
-        let root = match self.root.file_name() {
-            Some(n) => n.as_bytes(),
-            None => {
-                self.valid = false;
-                return;
-            }
-        };
-        // Reuse storage across entries; preserve the exact member bytes used by
-        // exclusions, fingerprints and GNU tar size accounting.
-        let member = &mut self.member;
-        member.clear();
-        member.extend_from_slice(root);
-        if !rel.as_os_str().is_empty() {
-            member.push(b'/');
-            member.extend_from_slice(rel.as_os_str().as_bytes());
-        }
-        if let Some(name) = leaf {
-            member.push(b'/');
-            member.extend_from_slice(name);
-        }
-        if !self.no_excludes && tar_input::excluded(&member, root, self.external) {
+    // Prepare once per contiguous run of files in this directory. Recursion
+    // reuses member, so the parent must prepare again on the first file back.
+    fn prepare_files(&mut self, dir: &Path) {
+        self.prefix = FilePrefix::Outside;
+        if self.root.parent() == Some(dir) {
+            self.prefix = FilePrefix::Single;
             return;
         }
+        let Ok(rel) = dir.strip_prefix(&self.root) else {
+            return;
+        };
+        if !self.prepare_member(rel) {
+            return;
+        }
+        let parent_matches = dir.file_name() == self.root.file_name();
+        self.member.push(b'/');
+        self.prefix = FilePrefix::Inside {
+            len: self.member.len(),
+            parent_matches,
+        };
+    }
+    fn add_file(&mut self, name: &[u8], meta: &fs::Metadata) {
+        match self.prefix {
+            FilePrefix::Outside => return,
+            FilePrefix::Single => {
+                if self.root.file_name().map(|n| n.as_bytes()) != Some(name)
+                    || !self.prepare_member(Path::new(""))
+                {
+                    return;
+                }
+            }
+            FilePrefix::Inside {
+                len,
+                parent_matches,
+            } => {
+                if !self.no_excludes
+                    && tar_input::excluded_component(name, parent_matches, self.external)
+                {
+                    return;
+                }
+                self.member.truncate(len);
+                self.member.extend_from_slice(name);
+            }
+        }
+        self.account(meta);
+    }
+    fn prepare_member(&mut self, rel: &Path) -> bool {
+        let Some(root) = self.root.file_name().map(|n| n.as_bytes()) else {
+            self.valid = false;
+            return false;
+        };
+        self.member.clear();
+        self.member.extend_from_slice(root);
+        if !rel.as_os_str().is_empty() {
+            self.member.push(b'/');
+            self.member.extend_from_slice(rel.as_os_str().as_bytes());
+        }
+        self.no_excludes || !tar_input::excluded(&self.member, root, self.external)
+    }
+    fn account(&mut self, meta: &fs::Metadata) {
+        use std::os::unix::fs::FileTypeExt;
+        let member = &mut self.member;
         let ft = meta.file_type();
         if ft.is_socket() {
             return;
@@ -368,6 +532,7 @@ mod fused_traversal_tests {
         std::os::unix::fs::symlink("normal", root.join("sym")).unwrap();
         let targets = vec![(0, root.clone()), (1, root.join("cache"))];
         let mut tar = vec![DirTar {
+            prefix: FilePrefix::Outside,
             idx: 0,
             root: root.clone(),
             external: false,
@@ -377,7 +542,8 @@ mod fused_traversal_tests {
             valid: true,
             member: Vec::new(),
         }];
-        let (values, stats) = scan_root_for_targets(&root, &targets, &mut tar);
+        let (values, stats) =
+            scan_root_for_targets(&prescan_read::pool(0).0, &root, &targets, &mut tar);
         assert_eq!(values, vec![(0, 25515), (1, 5000)]);
         assert_eq!(stats.files, 4);
         assert_eq!(stats.file_metadata_calls, 4);
@@ -385,6 +551,137 @@ mod fused_traversal_tests {
         assert!(tar[0].valid);
         assert_eq!(tar_input::finish(tar[0].math.bytes), 20480);
         fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn parallel_walk_preserves_tar_order_and_nested_targets() -> io::Result<()> {
+        let root = env::temp_dir().join(format!("parallel-walk-{}", std::process::id()));
+        fs::create_dir(&root)?;
+        for child in ["cache", "other", "wide", "links"] {
+            fs::create_dir(root.join(child))?;
+        }
+        let long = root.join("links").join("a".repeat(135));
+        fs::write(&long, [1; 1041])?;
+        fs::hard_link(&long, root.join("other/link"))?;
+        fs::write(root.join("cache/data"), [2; 23])?;
+        std::os::unix::fs::symlink("../wide", root.join("links/sym"))?;
+        for i in 0..675 {
+            fs::write(root.join(format!("wide/{i}")), [3; 7])?;
+        }
+        let targets = vec![
+            (0, root.clone()),
+            (1, root.join("cache")),
+            (2, root.join("wide/8")),
+        ];
+        let run = |queue: &prescan_read::Queue| {
+            let mut tar = [DirTar {
+                prefix: FilePrefix::Outside,
+                idx: 0,
+                root: root.clone(),
+                external: false,
+                no_excludes: false,
+                math: Default::default(),
+                fingerprint: Default::default(),
+                valid: true,
+                member: Vec::new(),
+            }];
+            let (vals, stats) = scan_root_for_targets(queue, &root, &targets, &mut tar);
+            assert_eq!(stats.errors, 0);
+            assert_eq!(vals, [(0, 6830), (1, 23), (2, 7)]);
+            assert!(tar[0].valid);
+            (tar[0].math.bytes, tar[0].fingerprint.text())
+        };
+        let serial = run(&prescan_read::pool(0).0);
+        let (queue, helpers) = prescan_read::pool(0);
+        let ready = std::sync::Barrier::new(4);
+        thread::scope(|scope| {
+            for _ in 0..3 {
+                scope.spawn(|| helpers.serve_ready(&ready));
+            }
+            ready.wait();
+            for _ in 0..5 {
+                assert_eq!(serial, run(&queue));
+            }
+            drop(queue);
+        });
+        let (batches, dirs) = helpers.counts();
+        assert!(batches > 0 && dirs > 0);
+        let (queue, lazy) = prescan_read::pool(3);
+        assert_eq!(serial, run(&queue));
+        drop(queue);
+        assert!(matches!(lazy.join(), Ok(1..=3)));
+        fs::remove_dir_all(root)
+    }
+
+    #[test]
+    fn cached_prefix_matches_member_by_member_filter() -> io::Result<()> {
+        let root = env::temp_dir().join(format!("prefix-{}", std::process::id()));
+        fs::create_dir(&root)?;
+        let sample = root.join("sample");
+        fs::write(&sample, [1; 599])?;
+        let meta = sample.symlink_metadata()?;
+        for (external, no_excludes) in [(false, false), (true, false), (false, true)] {
+            for path in ["pkg", "pkg/sample", "pkg/deep/pkg", "unrelated"] {
+                let make = || DirTar {
+                    prefix: FilePrefix::Outside,
+                    idx: 0,
+                    root: PathBuf::from(path),
+                    external,
+                    no_excludes,
+                    math: Default::default(),
+                    fingerprint: Default::default(),
+                    valid: true,
+                    member: Vec::new(),
+                };
+                let mut cached = make();
+                let mut direct = make();
+                for dir in [
+                    "pkg",
+                    "pkg/cache",
+                    "pkg/deep",
+                    "pkg/deep/pkg",
+                    "pkg/deep/pkg/cache",
+                    "pkg/Backup_old",
+                    "pkg",
+                ] {
+                    let dir = Path::new(dir);
+                    cached.prepare_files(dir);
+                    for leaf in [
+                        "sample",
+                        "cache",
+                        "lib",
+                        "code_cache",
+                        "QQ",
+                        "Backup_tmp",
+                        "Telegram",
+                        "x",
+                    ] {
+                        cached.add_file(leaf.as_bytes(), &meta);
+                        direct.add(&dir.join(leaf), &meta);
+                    }
+                    assert_eq!(cached.math.bytes, direct.math.bytes);
+                    assert_eq!(cached.fingerprint.text(), direct.fingerprint.text());
+                }
+            }
+        }
+        fs::remove_dir_all(root)
+    }
+
+    #[test]
+    fn pinned_directory_rejects_replaced_child() -> io::Result<()> {
+        let root = env::temp_dir().join(format!("replace-walk-{}", std::process::id()));
+        fs::create_dir(&root)?;
+        let child = root.join("child");
+        fs::create_dir(&child)?;
+        let expected = child.symlink_metadata()?;
+        let parent = prescan_read::Directory::root(&root, &root.symlink_metadata()?)?;
+        fs::rename(&child, root.join("original"))?;
+        fs::create_dir(&child)?;
+        assert!(parent.child("child".as_ref(), &expected, None).is_err());
+        fs::remove_dir(&child)?;
+        std::os::unix::fs::symlink("original", &child)?;
+        assert!(parent.child("child".as_ref(), &expected, None).is_err());
+        fs::remove_dir_all(root)
     }
 
     #[test]
@@ -482,7 +779,10 @@ mod fused_traversal_tests {
             prefix.to_string_lossy().into_owned(),
         ];
         assert_eq!(cmd_appdetails_seed_index(&args), 0);
-        assert_eq!(fs::read_to_string(&seed).unwrap(), "Nested\nTruncated\nValid\n");
+        assert_eq!(
+            fs::read_to_string(&seed).unwrap(),
+            "Nested\nTruncated\nValid\n"
+        );
         assert!(root.join("Valid/app_details.json").is_file());
         assert!(root.join("Truncated/app_details.json").is_file());
         assert!(root.join("Nested/app_details.json").is_file());
@@ -522,13 +822,9 @@ fn usage() {
     eprintln!("  speedscan smb-snapshot BASE LIST_OUT (context on stdin)");
     eprintln!("  speedscan upload-map INFO_LOG DETAIL_LOG ROOT MAP_OUT BEFORE_MAP");
     eprintln!("  speedscan remote-list-filter REQUESTED EXISTING NEEDED_OUT MATCHED_OUT");
-    eprintln!("  speedscan upload-dirs LIST BACKUP_ROOT REMOTE_ROOT DIRS_OUT");
+    eprintln!("  speedscan webdav-plan LIST BACKUP_ROOT REMOTE_ROOT WORK");
     eprintln!("  speedscan changed-apps-plan LIST HOME_PACKAGE PLAN_OUT");
     eprintln!("  speedscan file-list ROOT");
-    eprintln!("  speedscan list-total-size LIST");
-    eprintln!("  speedscan batch-stat LIST");
-    eprintln!("  speedscan batch-exists LIST");
-    eprintln!("  speedscan batch-chmod MODE LIST");
     eprintln!("  speedscan has-files ROOT");
     eprintln!("  speedscan manifest ROOT OUT");
     eprintln!("  speedscan scan-summary ROOT [MANIFEST_OUT|-]");
@@ -536,8 +832,7 @@ fn usage() {
     eprintln!("  speedscan label-audit ROOT [MAX_ROWS]");
     eprintln!("  speedscan facts ROOT [FACTS_OUT|-]");
     eprintln!("  speedscan restore-facts ROOT [FACTS_OUT|-]");
-    eprintln!("  speedscan appdetails-index ROOT OUT [MAXDEPTH] [MINDEPTH]");
-    eprintln!("  speedscan file-list-abs-filter ROOT OUT SKIP_APPDETAILS [EXCLUDE_PREFIX]");
+    eprintln!("  speedscan upload-targets ROOT FULL EXACT APPS MEDIA WIFI COMMUNICATIONS TMPDIR SAVE CACHE");
     eprintln!("  speedscan selected-list APPLIST BLACKLIST OUT BLACKLIST_MODE");
     eprintln!("  speedscan apk-size-map PKG_APK_PATHS OUT");
     eprintln!("  speedscan backup-prescan-exact-input EXACT_ROWS DIR_TAR_MAP PKG_APK_PATHS DETAILS_OUT STATS_OUT");
@@ -545,7 +840,6 @@ fn usage() {
     eprintln!("  speedscan backup-prescan-summary SELECTED DIRSIZES APKMAP RSKIP LSKIP OUT REMOTE_STREAM REMOTE_TYPE");
     eprintln!("  speedscan backup-root-index ROOT OUT [MAXDEPTH]");
     eprintln!("  speedscan storage-summary PATH [--capacity-only]");
-    eprintln!("  speedscan checksum-list ROOT OUT");
     eprintln!("  speedscan manifest-verify ROOT MANIFEST");
     eprintln!("  speedscan run-tmpdir-facts BASE OUT [PREFIX]");
     eprintln!("  speedscan zst-file-facts FILE");
@@ -572,7 +866,7 @@ fn usage() {
     eprintln!("  speedscan app-media-index ROOT OUT [MAXDEPTH|-] [MAX_ROWS|-] [EXCLUDE_FILE|-]");
     eprintln!("  speedscan appdetails-bundle-audit ROOT REMOTE_FILES|- SEED_APPS|- SEED_STATE SEED_COUNT OUT_PREFIX [ALLOW_SHRINK] [BASELINE_TSV|-]");
     eprintln!("  speedscan appdetails-health-batch APP_LIST ROOT OUT_PREFIX [LABEL_SUFFIX]");
-    eprintln!("  speedscan appdetails-bundle-manifest ROOT OUT_PREFIX [BASELINE_TSV|-]");
+    eprintln!("  speedscan appdetails-bundle-manifest ROOT OUT_PREFIX [BASELINE_TSV|-] [EMPTY_POLICY] [EXPECTED_TSV]");
     eprintln!("  speedscan appdetails-seed-index ROOT SEED_OUT OUT_PREFIX");
     eprintln!("  speedscan remote-manifest-plan REMOTE_FILES|- BUNDLE_ROOT|- INSTALLED_PACKAGES|- OUT_PREFIX");
     eprintln!("  speedscan restore-payload-plan APP_DIR APP_DETAILS|- OUT_PREFIX");
@@ -580,12 +874,16 @@ fn usage() {
     eprintln!("  speedscan capabilities");
 }
 
-static COMMAND_IO_FAILED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+thread_local! { static COMMAND_IO_FAILED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) }; }
 fn note_io<T>(value: io::Result<T>) -> Option<T> {
-    match value { Ok(v) => Some(v), Err(e) => {
-        COMMAND_IO_FAILED.store(true, Ordering::Relaxed);
-        eprintln!("speedscan: I/O failure: {e}"); None
-    }}
+    match value {
+        Ok(v) => Some(v),
+        Err(e) => {
+            COMMAND_IO_FAILED.set(true);
+            eprintln!("speedscan: I/O failure: {e}");
+            None
+        }
+    }
 }
 fn next_c_line_lossy<R: BufRead>(br: &mut R, buf: &mut Vec<u8>) -> Option<String> {
     buf.clear();
@@ -597,7 +895,10 @@ fn next_c_line_lossy<R: BufRead>(br: &mut R, buf: &mut Vec<u8>) -> Option<String
             }
             Some(String::from_utf8_lossy(buf).into_owned())
         }
-        Err(e) => { note_io::<()>(Err(e)); None },
+        Err(e) => {
+            note_io::<()>(Err(e));
+            None
+        }
     }
 }
 
@@ -613,7 +914,11 @@ fn cmd_dir_size(path: &str) -> i32 {
     }
     let result = scan(Path::new(path));
     println!("{}", result.bytes);
-    if result.errors == 0 { 0 } else { 1 }
+    if result.errors == 0 {
+        0
+    } else {
+        1
+    }
 }
 fn path_nested_collapse_safe(ancestor: &Path, target: &Path) -> bool {
     if ancestor == target {
@@ -742,6 +1047,8 @@ fn scan_root_for_targets_legacy(
 
 fn scan_dirsize_tree(
     dir: &Path,
+    source: io::Result<prescan_read::Directory>,
+    queue: &prescan_read::Queue,
     active_slots: &[usize],
     target_dirs: &HashMap<PathBuf, Vec<usize>>,
     target_files: &HashMap<PathBuf, HashMap<Vec<u8>, Vec<usize>>>,
@@ -752,134 +1059,147 @@ fn scan_dirsize_tree(
     let _depth = match WalkDepthGuard::enter() {
         Ok(g) => g,
         Err(_) => {
-            stats.errors += 1; dir_tar_error(tar, dir);
+            stats.errors += 1;
+            dir_tar_error(tar, dir);
             return;
         }
     };
     // Vanished entries make this root's archive fingerprint unusable, but
     // do not discard size estimates for every other application. Real I/O
     // and permission errors still reject the map.
-    let rd = match fs::read_dir(dir) {
+    let mut rd = match source {
         Ok(v) => v,
         Err(e) => {
-            if e.kind() != io::ErrorKind::NotFound { stats.errors += 1; }
+            if e.kind() != io::ErrorKind::NotFound {
+                stats.errors += 1;
+            }
             dir_tar_error(tar, dir);
             return;
         }
     };
     let dir_len = dir.as_os_str().as_bytes().len();
-    for item in rd {
-        let entry = match item {
-            Ok(v) => v,
-            Err(e) => {
-                if e.kind() != io::ErrorKind::NotFound { stats.errors += 1; }
+    let by_name = target_files.get(dir);
+    let mut prepared = false;
+    loop {
+        let rows = match rd.next(queue) {
+            Ok(Some(rows)) => rows,
+            Ok(None) => break,
+            Err(_) => {
+                stats.errors += 1;
                 dir_tar_error(tar, dir);
-                continue;
+                break;
             }
         };
-        stats.dir_entries = stats.dir_entries.wrapping_add(1);
-        let name = entry.file_name();
-        if dir_len + 1 + name.as_os_str().as_bytes().len() + 1 > PATH_MAX_SAFE {
-            stats.errors += 1; dir_tar_error(tar, dir);
-            continue;
-        }
-        let ft = match entry.file_type() {
-            Ok(v) => v,
-            Err(e) => {
-                if e.kind() != io::ErrorKind::NotFound { stats.errors += 1; }
-                dir_tar_error(tar, dir);
-                continue;
-            }
-        };
-        if !ft.is_file() {
-            let child = entry.path();
-            match entry.metadata() {
-                Ok(m) => dir_tar_add(tar, &child, &m),
-                Err(e) => { if e.kind() != io::ErrorKind::NotFound { stats.errors += 1; } dir_tar_error(tar, &child); },
-            }
-        }
-        if ft.is_symlink() {
-            continue;
-        }
-        if ft.is_file() {
-            // DirEntry::metadata() is no-follow for a symlink DirEntry on Unix; file_type()
-            // above also rejects symlinks before this call.  Avoid constructing a full
-            // PathBuf for the common file case: 318k files on the  reference run.
-            let meta = match entry.metadata() {
-                Ok(v) => v,
-                Err(e) => {
-                    if e.kind() != io::ErrorKind::NotFound { stats.errors += 1; }
-                    dir_tar_error(tar, dir);
+        let mut children = std::collections::VecDeque::new();
+        let mut start = 0;
+        for (index, item) in rows.iter().enumerate() {
+            stats.dir_entries = stats.dir_entries.wrapping_add(1);
+            let (name, meta) = match item {
+                Ok(row) => row,
+                Err((e, child)) => {
+                    if e.kind() != io::ErrorKind::NotFound {
+                        stats.errors += 1
+                    }
+                    if let Some(name) = child {
+                        dir_tar_error(tar, &dir.join(name));
+                    } else {
+                        dir_tar_error(tar, dir);
+                    }
                     continue;
                 }
             };
-            for acc in tar.iter_mut() {
-                acc.add_file(dir, name.as_os_str().as_bytes(), &meta);
+            if dir_len + 1 + name.as_os_str().as_bytes().len() + 1 > PATH_MAX_SAFE {
+                stats.errors += 1;
+                dir_tar_error(tar, dir);
+                continue;
             }
-            let len = meta.len();
-            stats.files = stats.files.wrapping_add(1);
-            stats.bytes = stats.bytes.wrapping_add(len);
-            stats.file_metadata_calls = stats.file_metadata_calls.wrapping_add(1);
-            stats.file_path_builds_avoided = stats.file_path_builds_avoided.wrapping_add(1);
-            for slot in active_slots {
-                totals[*slot] = totals[*slot].wrapping_add(len);
-            }
-            // Preserve legacy starts_with semantics for the rare case where a
-            // collapsed nested target is itself a regular file.  Lookups are
-            // keyed by parent directory + file name so the common file path
-            // still avoids constructing a full PathBuf.
-            if let Some(by_name) = target_files.get(dir) {
-                if let Some(add) = by_name.get(name.as_os_str().as_bytes()) {
-                    for slot in add {
-                        totals[*slot] = totals[*slot].wrapping_add(len);
+            if meta.is_file() {
+                for acc in tar.iter_mut() {
+                    if !prepared {
+                        acc.prepare_files(dir);
                     }
-                    stats.nested_target_activations = stats
-                        .nested_target_activations
-                        .wrapping_add(add.len() as u64);
+                    acc.add_file(name.as_os_str().as_bytes(), meta);
                 }
-            }
-            continue;
-        }
-        if !ft.is_dir() {
-            continue;
-        }
-        let child = entry.path();
-        stats.route_dir_lookups = stats.route_dir_lookups.wrapping_add(1);
-        if let Some(add) = target_dirs.get(&child) {
-            let mut next_active = Vec::with_capacity(active_slots.len() + add.len());
-            next_active.extend_from_slice(active_slots);
-            for slot in add {
-                if !next_active.contains(slot) {
-                    next_active.push(*slot);
+                prepared = true;
+                let len = meta.len();
+                stats.files = stats.files.wrapping_add(1);
+                stats.bytes = stats.bytes.wrapping_add(len);
+                stats.file_metadata_calls = stats.file_metadata_calls.wrapping_add(1);
+                stats.file_path_builds_avoided = stats.file_path_builds_avoided.wrapping_add(1);
+                for slot in active_slots {
+                    totals[*slot] = totals[*slot].wrapping_add(len);
                 }
+                // Preserve legacy starts_with semantics for the rare case where a
+                // collapsed nested target is itself a regular file.  Lookups are
+                // keyed by parent directory + file name so the common file path
+                // still avoids constructing a full PathBuf.
+                if let Some(by_name) = by_name {
+                    if let Some(add) = by_name.get(name.as_os_str().as_bytes()) {
+                        for slot in add {
+                            totals[*slot] = totals[*slot].wrapping_add(len);
+                        }
+                        stats.nested_target_activations = stats
+                            .nested_target_activations
+                            .wrapping_add(add.len() as u64);
+                    }
+                }
+                continue;
             }
-            stats.nested_target_activations = stats
-                .nested_target_activations
-                .wrapping_add(add.len() as u64);
-            scan_dirsize_tree(
-                &child,
-                &next_active,
-                target_dirs,
-                target_files,
-                totals,
-                stats,
-                tar,
-            );
-        } else {
-            scan_dirsize_tree(
-                &child,
-                active_slots,
-                target_dirs,
-                target_files,
-                totals,
-                stats,
-                tar,
-            );
+            prepared = false;
+            let child = dir.join(name);
+            dir_tar_add(tar, &child, meta);
+            if !meta.is_dir() {
+                continue;
+            }
+            let queued = if children.front().is_some_and(|(i, _)| *i == index) {
+                children.pop_front().map(|(_, job)| job)
+            } else {
+                None
+            };
+            let source = rd.child(name, meta, queued);
+            start = start.max(index + 1);
+            rd.prefetch(&rows, &mut start, &mut children, queue);
+            stats.route_dir_lookups = stats.route_dir_lookups.wrapping_add(1);
+            if let Some(add) = target_dirs.get(&child) {
+                let mut next_active = Vec::with_capacity(active_slots.len() + add.len());
+                next_active.extend_from_slice(active_slots);
+                for slot in add {
+                    if !next_active.contains(slot) {
+                        next_active.push(*slot);
+                    }
+                }
+                stats.nested_target_activations = stats
+                    .nested_target_activations
+                    .wrapping_add(add.len() as u64);
+                scan_dirsize_tree(
+                    &child,
+                    source,
+                    queue,
+                    &next_active,
+                    target_dirs,
+                    target_files,
+                    totals,
+                    stats,
+                    tar,
+                );
+            } else {
+                scan_dirsize_tree(
+                    &child,
+                    source,
+                    queue,
+                    active_slots,
+                    target_dirs,
+                    target_files,
+                    totals,
+                    stats,
+                    tar,
+                );
+            }
         }
     }
 }
-
 fn scan_root_for_targets(
+    queue: &prescan_read::Queue,
     root: &Path,
     targets: &[(usize, PathBuf)],
     tar: &mut [DirTar],
@@ -912,7 +1232,9 @@ fn scan_root_for_targets(
             Ok(m) if m.is_dir() => {
                 target_dirs.entry(target.clone()).or_default().push(slot);
             }
-            Err(e) if e.kind() != io::ErrorKind::NotFound => { target_errors += 1; },
+            Err(e) if e.kind() != io::ErrorKind::NotFound => {
+                target_errors += 1;
+            }
             _ => {}
         }
     }
@@ -931,7 +1253,8 @@ fn scan_root_for_targets(
     let root_meta = match fs::symlink_metadata(root) {
         Ok(v) => v,
         Err(_) => {
-            stats.errors += 1; dir_tar_error(tar, root);
+            stats.errors += 1;
+            dir_tar_error(tar, root);
             return (targets.iter().map(|(idx, _)| (*idx, 0)).collect(), stats);
         }
     };
@@ -950,6 +1273,8 @@ fn scan_root_for_targets(
     } else if root_meta.is_dir() {
         scan_dirsize_tree(
             root,
+            prescan_read::Directory::root(root, &root_meta),
+            queue,
             &direct_root_slots,
             &target_dirs,
             &target_files,
@@ -1046,7 +1371,34 @@ fn dir_size_group_estimate(
     estimate
 }
 
-fn cmd_dir_size_map(manifest: &str) -> i32 {
+struct ScanIo<'a> {
+    input: Option<&'a str>,
+    options: &'a [(&'a str, &'a str)],
+    output: &'a mut dyn Write,
+}
+impl<'a> ScanIo<'a> {
+    fn cli(output: &'a mut dyn Write) -> Self {
+        Self {
+            input: None,
+            options: &[],
+            output,
+        }
+    }
+    fn reader(&self, path: &str) -> io::Result<Box<dyn io::Read + 'a>> {
+        if let Some(raw) = self.input {
+            return Ok(Box::new(raw.as_bytes()));
+        }
+        Ok(Box::new(File::open(path)?))
+    }
+    fn option(&self, name: &str) -> Result<String, env::VarError> {
+        match self.options.iter().find(|(key, _)| *key == name) {
+            Some((_, value)) => Ok((*value).into()),
+            None => env::var(name),
+        }
+    }
+}
+
+fn cmd_dir_size_map(flow: &mut ScanIo<'_>, manifest: &str) -> i32 {
     let command_start = Instant::now();
     if manifest.is_empty() {
         return 2;
@@ -1095,61 +1447,116 @@ fn cmd_dir_size_map(manifest: &str) -> i32 {
         rows.push((pkg.to_owned(), typ.to_owned(), path.to_owned()));
     }
     if rows.is_empty() {
+        if rc == 0 {
+            for path in [
+                env::var("SPEEDSCAN_FINGERPRINT_MAP").ok(),
+                flow.option("SPEEDSCAN_DIRSIZE_TAR_INPUT_MAP_FILE").ok(),
+            ]
+            .into_iter()
+            .flatten()
+            .filter(|s| !s.is_empty())
+            {
+                if publish_file::publish_bytes_guarded(
+                    b"",
+                    Path::new(&path),
+                    Some(0o600),
+                    false,
+                    &mut || Ok(()),
+                )
+                .is_err()
+                {
+                    return 5;
+                }
+            }
+        }
         return rc;
     }
 
     // Components are lexical routing keys only. Keep the original paths and
     // fresh filesystem checks in path_nested_collapse_safe for every candidate.
-    let mut raw_groups: Vec<Option<(PathBuf, Vec<std::ffi::OsString>, Vec<(usize, PathBuf)>)>> = Vec::new();
+    let mut raw_groups: Vec<Option<(PathBuf, Vec<std::ffi::OsString>, Vec<(usize, PathBuf)>)>> =
+        Vec::new();
     let mut root_index = std::collections::BTreeMap::<Vec<std::ffi::OsString>, Vec<usize>>::new();
     for (idx, row) in rows.iter().enumerate() {
         let target = PathBuf::from(&row.2);
-        let key: Vec<_> = target.components().map(|c| c.as_os_str().to_os_string()).collect();
+        let key: Vec<_> = target
+            .components()
+            .map(|c| c.as_os_str().to_os_string())
+            .collect();
         let mut candidates = Vec::new();
         for depth in 0..=key.len() {
-            if let Some(indices) = root_index.get(&key[..depth]) { candidates.extend_from_slice(indices); }
+            if let Some(indices) = root_index.get(&key[..depth]) {
+                candidates.extend_from_slice(indices);
+            }
         }
         // Keep the original candidate-check order, including duplicate lexical roots.
         candidates.sort_unstable();
         let mut best = None;
         let mut best_depth = usize::MAX;
         for gidx in candidates {
-            let (root, root_key, _) = raw_groups[gidx].as_ref().unwrap();
+            let (root, root_key, _) = match raw_groups[gidx].as_ref() {
+                Some(v) => v,
+                None => return 1,
+            };
             if path_nested_collapse_safe(root, &target) && root_key.len() < best_depth {
-                best = Some(gidx); best_depth = root_key.len();
+                best = Some(gidx);
+                best_depth = root_key.len();
             }
         }
         if let Some(gidx) = best {
-            raw_groups[gidx].as_mut().unwrap().2.push((idx, target));
+            match raw_groups[gidx].as_mut() {
+                Some(v) => v,
+                None => return 1,
+            }
+            .2
+            .push((idx, target));
             continue;
         }
-        let mut descendants: Vec<_> = root_index.range(key.clone()..)
+        let mut descendants: Vec<_> = root_index
+            .range(key.clone()..)
             .take_while(|(old_key, _)| old_key.starts_with(&key))
-            .flat_map(|(_, indices)| indices.iter().copied()).collect();
+            .flat_map(|(_, indices)| indices.iter().copied())
+            .collect();
         descendants.sort_unstable();
         let mut targets = vec![(idx, target.clone())];
         for gidx in descendants {
-            let (old_root, _, _) = raw_groups[gidx].as_ref().unwrap();
+            let (old_root, _, _) = match raw_groups[gidx].as_ref() {
+                Some(v) => v,
+                None => return 1,
+            };
             if path_nested_collapse_safe(&target, old_root) {
-                let (_, old_key, old_targets) = raw_groups[gidx].take().unwrap();
+                let (_, old_key, old_targets) = match raw_groups[gidx].take() {
+                    Some(v) => v,
+                    None => return 1,
+                };
                 targets.extend(old_targets);
-                let indices = root_index.get_mut(&old_key).unwrap();
+                let indices = match root_index.get_mut(&old_key) {
+                    Some(v) => v,
+                    None => return 1,
+                };
                 indices.retain(|index| *index != gidx);
-                if indices.is_empty() { root_index.remove(&old_key); }
+                if indices.is_empty() {
+                    root_index.remove(&old_key);
+                }
             }
         }
-        root_index.entry(key.clone()).or_default().push(raw_groups.len());
+        root_index
+            .entry(key.clone())
+            .or_default()
+            .push(raw_groups.len());
         raw_groups.push(Some((target, key, targets)));
     }
     drop(root_index);
 
-    let hint_file = env::var("SPEEDSCAN_DIRSIZE_HINTS_FILE")
+    let hint_file = flow
+        .option("SPEEDSCAN_DIRSIZE_HINTS_FILE")
         .ok()
         .filter(|v| !v.is_empty());
     let hints = load_dir_size_hints(hint_file.as_deref());
     let hint_rows = hints.len();
     let mut root_groups: Vec<DirSizeRootGroup> = raw_groups
-        .into_iter().flatten()
+        .into_iter()
+        .flatten()
         .map(|(root, _, targets)| (root, targets))
         .map(|g| {
             let estimate_bytes = dir_size_group_estimate(&g, &rows, &hints);
@@ -1162,11 +1569,13 @@ fn cmd_dir_size_map(manifest: &str) -> i32 {
         .collect();
     let hinted_roots = root_groups.iter().filter(|g| g.estimate_bytes > 0).count();
 
-    let requested_env = env::var("SPEEDSCAN_DIRSIZE_WORKERS")
+    let requested_env = flow
+        .option("SPEEDSCAN_DIRSIZE_WORKERS")
         .ok()
         .and_then(|v| v.parse::<usize>().ok())
         .filter(|v| *v > 0);
-    let policy_env = env::var("SPEEDSCAN_DIRSIZE_WORKER_POLICY")
+    let policy_env = flow
+        .option("SPEEDSCAN_DIRSIZE_WORKER_POLICY")
         .ok()
         .filter(|v| !v.is_empty());
     let scan_roots = root_groups.len();
@@ -1194,7 +1603,8 @@ fn cmd_dir_size_map(manifest: &str) -> i32 {
         "class-fallback"
     };
     let plan_elapsed_ms = command_start.elapsed().as_millis();
-    let stats_path = env::var("SPEEDSCAN_DIRSIZE_STATS_FILE")
+    let stats_path = flow
+        .option("SPEEDSCAN_DIRSIZE_STATS_FILE")
         .ok()
         .filter(|v| !v.is_empty());
     let shared_groups = Arc::new(root_groups);
@@ -1207,7 +1617,10 @@ fn cmd_dir_size_map(manifest: &str) -> i32 {
     let root_stats = Arc::new(Mutex::new(Vec::<DirSizeRootStat>::new()));
     let scan_start = Instant::now();
     let mut handles = Vec::with_capacity(workers);
+    let (work, helpers) = prescan_read::pool(requested.clamp(1, 24) - workers);
     for _ in 0..workers {
+        let queue = work.clone();
+        let helpers = helpers.clone();
         let groups_ref = Arc::clone(&shared_groups);
         let next_ref = Arc::clone(&next);
         let results_ref = Arc::clone(&results);
@@ -1216,113 +1629,135 @@ fn cmd_dir_size_map(manifest: &str) -> i32 {
         let rows_ref = Arc::clone(&shared_rows);
         let stats_ref = Arc::clone(&scan_stats);
         let root_stats_ref = Arc::clone(&root_stats);
-        handles.push(thread::spawn(move || loop {
-            let gidx = next_ref.fetch_add(1, Ordering::Relaxed);
-            if gidx >= groups_ref.len() {
-                break;
-            }
-            let group = &groups_ref[gidx];
-            let root_start = Instant::now();
-            let mut tar: Vec<DirTar> = group
-                .targets
-                .iter()
-                .filter_map(|(idx, root)| {
-                    let entry = rows_ref[*idx].1.as_str();
-                    let custom = rows_ref[*idx].0 == "__speedbackup_custom_media__"
-                        && entry
-                            .strip_prefix("media_")
-                            .map(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
-                            .unwrap_or(false);
-                    if !custom
-                        && !matches!(
-                            entry,
-                            "user" | "user_de" | "data" | "obb" | "media" | "thanox" | "hma"
-                        )
-                    {
-                        return None;
-                    }
-                    Some(DirTar {
-                        idx: *idx,
-                        root: root.clone(),
-                        external: custom || matches!(entry, "data" | "obb" | "media" | "thanox"),
-                        no_excludes: entry == "hma",
-                        math: tar_input::Accumulator::default(),
-                        fingerprint: ChangeFingerprint::default(),
-                        valid: true,
-                        member: Vec::new(),
+        handles.push(thread::Builder::new().spawn(move || {
+            loop {
+                let gidx = next_ref.fetch_add(1, Ordering::Relaxed);
+                if gidx >= groups_ref.len() {
+                    break;
+                }
+                let group = &groups_ref[gidx];
+                let root_start = Instant::now();
+                let mut tar: Vec<DirTar> = group
+                    .targets
+                    .iter()
+                    .filter_map(|(idx, root)| {
+                        let entry = rows_ref[*idx].1.as_str();
+                        let custom = rows_ref[*idx].0 == "__speedbackup_custom_media__"
+                            && entry
+                                .strip_prefix("media_")
+                                .map(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+                                .unwrap_or(false);
+                        if !custom
+                            && !matches!(
+                                entry,
+                                "user" | "user_de" | "data" | "obb" | "media" | "thanox" | "hma"
+                            )
+                        {
+                            return None;
+                        }
+                        Some(DirTar {
+                            prefix: FilePrefix::Outside,
+                            idx: *idx,
+                            root: root.clone(),
+                            external: custom
+                                || matches!(entry, "data" | "obb" | "media" | "thanox"),
+                            no_excludes: entry == "hma",
+                            math: tar_input::Accumulator::default(),
+                            fingerprint: ChangeFingerprint::default(),
+                            valid: true,
+                            member: Vec::new(),
+                        })
                     })
-                })
-                .collect();
-            let (vals, stats) = scan_root_for_targets(&group.root, &group.targets, &mut tar);
-            if let Ok(mut out) = tar_results_ref.lock() {
-                let mut fp = fingerprints_ref.lock().unwrap();
-                for acc in tar {
-                    if acc.valid && acc.math.bytes > 0 {
-                        out[acc.idx] = Some(tar_input::finish(acc.math.bytes));
-                        fp[acc.idx] = acc.fingerprint.text();
+                    .collect();
+                let (vals, stats) =
+                    scan_root_for_targets(&queue, &group.root, &group.targets, &mut tar);
+                if let Ok(mut out) = tar_results_ref.lock() {
+                    let mut fp = fingerprints_ref
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner);
+                    for acc in tar {
+                        if acc.valid && acc.math.bytes > 0 {
+                            out[acc.idx] = Some(tar_input::finish(acc.math.bytes));
+                            fp[acc.idx] = acc.fingerprint.text();
+                        }
                     }
                 }
-            }
-            let root_elapsed_ms = root_start.elapsed().as_millis();
-            if let Ok(mut out) = results_ref.lock() {
-                for (idx, bytes) in vals {
-                    out[idx] = bytes;
+                let root_elapsed_ms = root_start.elapsed().as_millis();
+                if let Ok(mut out) = results_ref.lock() {
+                    for (idx, bytes) in vals {
+                        out[idx] = bytes;
+                    }
+                }
+                if let Ok(mut total) = stats_ref.lock() {
+                    total.errors += stats.errors;
+                    total.files = total.files.wrapping_add(stats.files);
+                    total.bytes = total.bytes.wrapping_add(stats.bytes);
+                    total.target_checks = total.target_checks.wrapping_add(stats.target_checks);
+                    total.direct_root_targets = total
+                        .direct_root_targets
+                        .wrapping_add(stats.direct_root_targets);
+                    total.nested_targets = total.nested_targets.wrapping_add(stats.nested_targets);
+                    total.route_dir_lookups = total
+                        .route_dir_lookups
+                        .wrapping_add(stats.route_dir_lookups);
+                    total.nested_target_activations = total
+                        .nested_target_activations
+                        .wrapping_add(stats.nested_target_activations);
+                    total.file_metadata_calls = total
+                        .file_metadata_calls
+                        .wrapping_add(stats.file_metadata_calls);
+                    total.file_path_builds_avoided = total
+                        .file_path_builds_avoided
+                        .wrapping_add(stats.file_path_builds_avoided);
+                    total.dir_entries = total.dir_entries.wrapping_add(stats.dir_entries);
+                    total.legacy_fallback_roots = total
+                        .legacy_fallback_roots
+                        .wrapping_add(stats.legacy_fallback_roots);
+                }
+                if let Ok(mut roots) = root_stats_ref.lock() {
+                    roots.push(DirSizeRootStat {
+                        root: group.root.to_string_lossy().to_string(),
+                        targets: group.targets.len(),
+                        estimate_bytes: group.estimate_bytes,
+                        dispatch_index: gidx,
+                        files: stats.files,
+                        bytes: stats.bytes,
+                        target_checks: stats.target_checks,
+                        route_dir_lookups: stats.route_dir_lookups,
+                        file_path_builds_avoided: stats.file_path_builds_avoided,
+                        elapsed_ms: root_elapsed_ms,
+                    });
                 }
             }
-            if let Ok(mut total) = stats_ref.lock() {
-                total.errors += stats.errors;
-                total.files = total.files.wrapping_add(stats.files);
-                total.bytes = total.bytes.wrapping_add(stats.bytes);
-                total.target_checks = total.target_checks.wrapping_add(stats.target_checks);
-                total.direct_root_targets = total
-                    .direct_root_targets
-                    .wrapping_add(stats.direct_root_targets);
-                total.nested_targets = total.nested_targets.wrapping_add(stats.nested_targets);
-                total.route_dir_lookups = total
-                    .route_dir_lookups
-                    .wrapping_add(stats.route_dir_lookups);
-                total.nested_target_activations = total
-                    .nested_target_activations
-                    .wrapping_add(stats.nested_target_activations);
-                total.file_metadata_calls = total
-                    .file_metadata_calls
-                    .wrapping_add(stats.file_metadata_calls);
-                total.file_path_builds_avoided = total
-                    .file_path_builds_avoided
-                    .wrapping_add(stats.file_path_builds_avoided);
-                total.dir_entries = total.dir_entries.wrapping_add(stats.dir_entries);
-                total.legacy_fallback_roots = total
-                    .legacy_fallback_roots
-                    .wrapping_add(stats.legacy_fallback_roots);
-            }
-            if let Ok(mut roots) = root_stats_ref.lock() {
-                roots.push(DirSizeRootStat {
-                    root: group.root.to_string_lossy().to_string(),
-                    targets: group.targets.len(),
-                    estimate_bytes: group.estimate_bytes,
-                    dispatch_index: gidx,
-                    files: stats.files,
-                    bytes: stats.bytes,
-                    target_checks: stats.target_checks,
-                    route_dir_lookups: stats.route_dir_lookups,
-                    file_path_builds_avoided: stats.file_path_builds_avoided,
-                    elapsed_ms: root_elapsed_ms,
-                });
-            }
+            drop(queue);
+            helpers.serve();
         }));
     }
+    drop(work);
+    let mut failed = false;
     for h in handles {
-        if h.join().is_err() {
-            return 5;
+        match h {
+            Ok(h) => failed |= h.join().is_err(),
+            Err(_) => failed = true,
         }
+    }
+    let Ok(extra) = helpers.join() else {
+        return 5;
+    };
+    let workers = workers + extra;
+    if failed {
+        return 5;
     }
     let elapsed_ms = scan_start.elapsed().as_millis();
     let final_stats = match scan_stats.lock() {
         Ok(v) => *v,
         Err(_) => DirSizeScanStats::default(),
     };
-    if final_stats.errors != 0 || COMMAND_IO_FAILED.load(Ordering::Relaxed) {
-        eprintln!("DIRSIZE_MAP_FAILED errors={} policy=no-partial-size-map", final_stats.errors);
+    if final_stats.errors != 0 || COMMAND_IO_FAILED.get() {
+        eprintln!(
+            "DIRSIZE_MAP_FAILED errors={} policy=no-partial-size-map",
+            final_stats.errors
+        );
         return 5;
     }
 
@@ -1336,7 +1771,8 @@ fn cmd_dir_size_map(manifest: &str) -> i32 {
             .then_with(|| b.bytes.cmp(&a.bytes))
             .then_with(|| a.root.cmp(&b.root))
     });
-    let root_stats_path = env::var("SPEEDSCAN_DIRSIZE_ROOT_STATS_FILE")
+    let root_stats_path = flow
+        .option("SPEEDSCAN_DIRSIZE_ROOT_STATS_FILE")
         .ok()
         .filter(|v| !v.is_empty());
     if let Some(path) = &root_stats_path {
@@ -1361,7 +1797,10 @@ fn cmd_dir_size_map(manifest: &str) -> i32 {
         }
     }
     let output_start = Instant::now();
-    if let Ok(path) = env::var("SPEEDSCAN_FINGERPRINT_MAP") {
+    if let Some(path) = env::var("SPEEDSCAN_FINGERPRINT_MAP")
+        .ok()
+        .filter(|v| !v.is_empty())
+    {
         let publish = || -> io::Result<()> {
             let temp = format!("{path}.part");
             let mut out = BufWriter::new(File::create(&temp)?);
@@ -1381,7 +1820,11 @@ fn cmd_dir_size_map(manifest: &str) -> i32 {
             return 6;
         }
     }
-    if let Ok(path) = env::var("SPEEDSCAN_DIRSIZE_TAR_INPUT_MAP_FILE") {
+    if let Some(path) = flow
+        .option("SPEEDSCAN_DIRSIZE_TAR_INPUT_MAP_FILE")
+        .ok()
+        .filter(|v| !v.is_empty())
+    {
         let publish = || -> io::Result<()> {
             let tmp = format!("{}.part", path);
             let mut out = BufWriter::new(File::create(&tmp)?);
@@ -1402,8 +1845,7 @@ fn cmd_dir_size_map(manifest: &str) -> i32 {
         }
     }
     {
-        let stdout = io::stdout();
-        let mut bw = BufWriter::new(stdout.lock());
+        let mut bw = BufWriter::new(&mut *flow.output);
         let out = match results.lock() {
             Ok(v) => v,
             Err(_) => return 5,
@@ -1430,6 +1872,11 @@ fn cmd_dir_size_map(manifest: &str) -> i32 {
                 rows.len().saturating_sub(scan_roots)
             ));
             note_io(writeln!(sf, "workers\t{}", workers));
+            let (batches, dirs) = helpers.counts();
+            note_io(writeln!(
+                sf,
+                "metadataBatches\t{batches}\nsubdirReadAhead\t{dirs}"
+            ));
             note_io(writeln!(sf, "requestedWorkers\t{}", requested));
             note_io(writeln!(sf, "workerPolicy\t{}", worker_policy));
             note_io(writeln!(sf, "schedulePolicy\t{}", schedule_policy));
@@ -1438,15 +1885,31 @@ fn cmd_dir_size_map(manifest: &str) -> i32 {
             note_io(writeln!(sf, "files\t{}", final_stats.files));
             note_io(writeln!(sf, "bytes\t{}", final_stats.bytes));
             note_io(writeln!(sf, "targetChecks\t{}", final_stats.target_checks));
-            note_io(writeln!(sf, "directRootTargets\t{}", final_stats.direct_root_targets));
-            note_io(writeln!(sf, "nestedTargets\t{}", final_stats.nested_targets));
-            note_io(writeln!(sf, "routeDirLookups\t{}", final_stats.route_dir_lookups));
+            note_io(writeln!(
+                sf,
+                "directRootTargets\t{}",
+                final_stats.direct_root_targets
+            ));
+            note_io(writeln!(
+                sf,
+                "nestedTargets\t{}",
+                final_stats.nested_targets
+            ));
+            note_io(writeln!(
+                sf,
+                "routeDirLookups\t{}",
+                final_stats.route_dir_lookups
+            ));
             note_io(writeln!(
                 sf,
                 "nestedTargetActivations\t{}",
                 final_stats.nested_target_activations
             ));
-            note_io(writeln!(sf, "fileMetadataCalls\t{}", final_stats.file_metadata_calls));
+            note_io(writeln!(
+                sf,
+                "fileMetadataCalls\t{}",
+                final_stats.file_metadata_calls
+            ));
             note_io(writeln!(
                 sf,
                 "filePathBuildsAvoided\t{}",
@@ -1550,7 +2013,7 @@ fn cmd_file_list(root_s: &str) -> i32 {
     let mut res = ScanResult::default();
     let mut f = |p: &Path, m: &fs::Metadata, _: usize, _: &mut ScanResult| {
         if m.is_file() {
-            println!("{}\t{}", rel_path(root, p), m.len());
+            println!("{}\t{}", tsv_sanitize(&rel_path(root, p)), m.len());
         }
         Ok(())
     };
@@ -1558,52 +2021,35 @@ fn cmd_file_list(root_s: &str) -> i32 {
         .map(|_| 0)
         .unwrap_or(1)
 }
-fn cmd_list_total_size(list: &str) -> i32 {
+fn cmd_stat_report_into(list: &str, report: &mut dyn Write) -> i32 {
+    use std::io::BufReader;
     if list.is_empty() {
         return 2;
     }
-    let mut total = 0u64;
-    match read_lines(Path::new(list)) {
-        Ok(lines) => {
-            for l in lines {
-                if let Ok(m) = fs::symlink_metadata(&l) {
-                    if m.is_file() {
-                        total = total.wrapping_add(m.len());
-                    }
-                }
-            }
-        }
-        Err(e) => {
-            eprintln!("speedscan: open list failed: {}: {}", list, c_strerror(&e));
-            return 3;
-        }
-    }
-    println!("{}", total);
-    0
-}
-fn cmd_batch_stat(list: &str) -> i32 {
-    if list.is_empty() {
-        return 2;
-    }
-    // Faithful port: row is path/exists/type/mode/uid/gid/size/mtime/errno/
-    // dev/ino/nlink (12 fields) - the previous implementation dropped the
-    // errno placeholder and the dev/ino/nlink fields entirely.
-    let lines = match read_lines(Path::new(list)) {
-        Ok(v) => v,
+    let file = match fs::File::open(list) {
+        Ok(f) => f,
         Err(e) => {
             eprintln!("speedscan: open list failed: {}: {}", list, c_strerror(&e));
             return 3;
         }
     };
+    stat_report_reader(BufReader::new(file), report)
+}
+fn stat_report_reader(reader: impl std::io::BufRead, report: &mut dyn Write) -> i32 {
+    use std::io::{BufWriter, Write};
+    let mut out = BufWriter::new(report);
+
     let mut rc = 0;
-    for p in lines {
-        if p.is_empty() {
-            continue;
+    let result = ordered_stat::visit(reader, |p, result| {
+        out.write_all(p)?;
+        if result.is_err() {
+            rc = 1;
         }
-        match fs::symlink_metadata(&p) {
-            Ok(m) => println!(
-                "{}\t1\t{}\t{:04o}\t{}\t{}\t{}\t{}\t0\t{}\t{}\t{}",
-                p,
+        // Preserve all 12 columns, including the errno placeholder.
+        match result {
+            Ok(m) => writeln!(
+                out,
+                "\t1\t{}\t{:04o}\t{}\t{}\t{}\t{}\t0\t{}\t{}\t{}",
                 stat_kind(&m),
                 mode_octal(&m),
                 m.uid(),
@@ -1614,45 +2060,21 @@ fn cmd_batch_stat(list: &str) -> i32 {
                 m.ino(),
                 m.nlink()
             ),
-            Err(e) => {
-                println!(
-                    "{}\t0\tmissing\t0000\t0\t0\t0\t0\t{}\t0\t0\t0",
-                    p,
-                    e.raw_os_error().unwrap_or(-1)
-                );
-                rc = 1;
-            }
+            Err(e) => writeln!(
+                out,
+                "\t0\tmissing\t0000\t0\t0\t0\t0\t{}\t0\t0\t0",
+                e.raw_os_error().unwrap_or(-1)
+            ),
         }
+    });
+    if let Err(e) = result {
+        eprintln!("speedscan: metadata report: {e}");
+        return 3;
+    }
+    if out.flush().is_err() {
+        return 3;
     }
     rc
-}
-fn cmd_batch_exists(list: &str) -> i32 {
-    if list.is_empty() {
-        return 2;
-    }
-    let lines = match read_lines(Path::new(list)) {
-        Ok(v) => v,
-        Err(e) => {
-            eprintln!("speedscan: open list failed: {}: {}", list, c_strerror(&e));
-            return 3;
-        }
-    };
-    let mut rc = 0;
-    for p in lines {
-        if p.is_empty() {
-            continue;
-        }
-        let exists = fs::symlink_metadata(&p).is_ok();
-        println!("{}\t{}", p, if exists { 1 } else { 0 });
-        if !exists {
-            rc = 1;
-        }
-    }
-    rc
-}
-
-fn errno_text(errno: i32) -> String {
-    c_strerror(&std::io::Error::from_raw_os_error(errno))
 }
 
 fn path_len_c_join_ok(parent: &Path, name: &std::ffi::OsStr) -> bool {
@@ -1689,154 +2111,9 @@ fn validate_root_dir_for_speedscan(root_s: &str) -> Result<(), std::io::Error> {
     }
 }
 
-fn chmod_direct(path: &Path, mode: u32) -> Result<(), i32> {
-    use std::os::unix::fs::OpenOptionsExt;
-    let file = fs::OpenOptions::new()
-        .read(true)
-        .custom_flags(O_NOFOLLOW_NATIVE | 0o4000)
-        .open(path)
-        .map_err(|e| e.raw_os_error().unwrap_or(-1))?;
-    file.set_permissions(fs::Permissions::from_mode(mode))
-        .map_err(|e| e.raw_os_error().unwrap_or(-1))
-}
-
-
-
-fn cmd_batch_chmod(mode_s: &str, list: &str) -> i32 {
-    let mode = match parse_octal_mode_strict(mode_s) {
-        Some(v) => v,
-        None => return 2,
-    };
-    if list.is_empty() {
-        return 2;
-    }
-    let lines = match read_lines(Path::new(list)) {
-        Ok(v) => v,
-        Err(e) => {
-            eprintln!("speedscan: open list failed: {}: {}", list, c_strerror(&e));
-            return 3;
-        }
-    };
-    let mut rc = 0;
-    for p in lines {
-        if p.is_empty() {
-            continue;
-        }
-        let path = Path::new(&p);
-        let before = match fs::symlink_metadata(path) {
-            Ok(m) => m,
-            Err(e) => {
-                let errno = e.raw_os_error().unwrap_or(-1);
-                println!(
-                    "{}\t0\tchmod\t0000\t{:04o}\t{}\t{}",
-                    p,
-                    mode & 0o7777,
-                    errno,
-                    errno_text(errno)
-                );
-                rc = 1;
-                continue;
-            }
-        };
-        if before.file_type().is_symlink() {
-            println!(
-                "{}\t0\tchmod\t{:04o}\t{:04o}\t40\tsymlink_rejected",
-                p,
-                mode_octal(&before),
-                mode & 0o7777
-            );
-            rc = 1;
-            continue;
-        }
-        if let Err(errno) = chmod_direct(path, mode) {
-            println!(
-                "{}\t0\tchmod\t{:04o}\t{:04o}\t{}\t{}",
-                p,
-                mode_octal(&before),
-                mode & 0o7777,
-                errno,
-                errno_text(errno)
-            );
-            rc = 1;
-            continue;
-        }
-        let after = match fs::symlink_metadata(path) {
-            Ok(m) => m,
-            Err(e) => {
-                let errno = e.raw_os_error().unwrap_or(-1);
-                println!(
-                    "{}\t0\tchmod\t{:04o}\t{:04o}\t{}\t{}",
-                    p,
-                    mode_octal(&before),
-                    mode & 0o7777,
-                    errno,
-                    errno_text(errno)
-                );
-                rc = 1;
-                continue;
-            }
-        };
-        println!(
-            "{}\t1\tchmod\t{:04o}\t{:04o}\t0\tOK",
-            p,
-            mode_octal(&before),
-            mode_octal(&after)
-        );
-    }
-    rc
-}
-
-
-
-
-
-
-/// Faithful port of parse_octal_mode(): strtol(s, &end, 8), complete
-/// suffix consumption, C leading whitespace and optional sign accepted,
-/// final value must be 0..=07777.
-fn parse_octal_mode_strict(s: &str) -> Option<u32> {
-    let b = s.as_bytes();
-    let mut i = 0usize;
-    while i < b.len() && matches!(b[i], b' ' | b'\t' | b'\n' | b'\r' | 0x0b | 0x0c) {
-        i += 1;
-    }
-    if i >= b.len() {
-        return None;
-    }
-    let neg = if b[i] == b'+' {
-        i += 1;
-        false
-    } else if b[i] == b'-' {
-        i += 1;
-        true
-    } else {
-        false
-    };
-    let start = i;
-    let mut v: i128 = 0;
-    while i < b.len() && (b'0'..=b'7').contains(&b[i]) {
-        v = v.saturating_mul(8).saturating_add((b[i] - b'0') as i128);
-        if v > i64::MAX as i128 {
-            return None;
-        }
-        i += 1;
-    }
-    if i == start || i != b.len() {
-        return None;
-    }
-    if neg {
-        v = -v;
-    }
-    if !(0..=0o7777).contains(&v) {
-        return None;
-    }
-    Some(v as u32)
-}
-
 /// Faithful port of parse_optional_mode(): "-"/"none"/empty means disabled
 /// (Ok(None)); anything else must be a valid strict octal mode or the
 /// whole command is rejected (Err).
-
 
 fn parse_c_strtoull_prefix(s: &str) -> u64 {
     let b = s.as_bytes();
@@ -1926,34 +2203,62 @@ fn parse_u64_strict_default(s: &str, fallback: u64) -> u64 {
     speedbackup_native_rs::parse_u64_default(Some(s), fallback)
 }
 
-
-
-
-
-
-
-
-
 fn has_files_walk_rs(path: &Path) -> io::Result<bool> {
+    has_files_at_depth(path, 0)
+}
+fn has_files_at_depth(path: &Path, depth: usize) -> io::Result<bool> {
+    if depth > 128 {
+        return Err(io::ErrorKind::InvalidData.into());
+    }
     let meta = fs::symlink_metadata(path)?;
-    if meta.is_file() { return Ok(true); }
-    if !meta.is_dir() { return Ok(false); }
+    if meta.is_file() {
+        return Ok(true);
+    }
+    if !meta.is_dir() {
+        return Ok(false);
+    }
     for ent in fs::read_dir(path)? {
         let ent = ent?;
         if !path_len_c_join_ok(path, &ent.file_name()) {
             return Err(io::ErrorKind::InvalidData.into());
         }
-        if has_files_walk_rs(&ent.path())? { return Ok(true); }
+        if has_files_at_depth(&ent.path(), depth + 1)? {
+            return Ok(true);
+        }
     }
     Ok(false)
 }
 fn cmd_has_files(root_s: &str) -> i32 {
     match has_files_walk_rs(Path::new(root_s)) {
-        Ok(hit) => { println!("{}", if hit { 1 } else { 0 }); if hit { 0 } else { 1 } }
-        Err(e) => { eprintln!("has-files: {}", e); 2 }
+        Ok(hit) => {
+            println!("{}", if hit { 1 } else { 0 });
+            if hit {
+                0
+            } else {
+                1
+            }
+        }
+        Err(e) => {
+            eprintln!("has-files: {}", e);
+            2
+        }
     }
 }
 
+fn manifest_relative(root: &Path, path: &Path) -> io::Result<String> {
+    let rel = path
+        .strip_prefix(root)
+        .ok()
+        .and_then(Path::to_str)
+        .filter(|v| !v.chars().any(char::is_control))
+        .ok_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!("invalid manifest path: {path:?}"),
+            )
+        })?;
+    Ok(rel.to_owned())
+}
 fn write_manifest(root_s: &str, out_s: &str) -> i32 {
     if root_s.is_empty() || out_s.is_empty() {
         return 2;
@@ -1976,7 +2281,7 @@ fn write_manifest(root_s: &str, out_s: &str) -> i32 {
             writeln!(
                 out,
                 "{}\t{}\t{:04o}\t{}\t{}\t{}\t{}",
-                rel_path(root, p),
+                manifest_relative(root, p)?,
                 stat_kind(m),
                 mode_octal(m),
                 m.uid(),
@@ -1988,19 +2293,93 @@ fn write_manifest(root_s: &str, out_s: &str) -> i32 {
         Ok(())
     };
     let _ = walk_no_follow(root, root, 0, None, &mut res, &mut f);
-    if out.flush().is_err() { res.errors += 1; }
+    if out.flush().is_err() {
+        res.errors += 1;
+    }
     if res.errors == 0 {
         0
     } else {
         1
     }
 }
+// Diagnostic TSV only. Preserve ordinary labels and encode the entire relative
+// byte path when it could break framing. Escape literal markers as well so a
+// single decode is unambiguous. Never feed these labels to a filesystem API.
+fn facts_relative<'a>(root: &Path, path: &'a Path) -> io::Result<std::borrow::Cow<'a, str>> {
+    let rel = path
+        .strip_prefix(root)
+        .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "facts path outside root"))?;
+    if let Some(text) = rel.to_str() {
+        if !text.starts_with("@hex:") && !text.chars().any(char::is_control) {
+            return Ok(std::borrow::Cow::Borrowed(text));
+        }
+    }
+    Ok(std::borrow::Cow::Owned(format!(
+        "@hex:{}",
+        restore_manifest::hex(rel.as_os_str().as_bytes())
+    )))
+}
+
+#[test]
+fn facts_round_trip_special_names_and_descend_into_encoded_dirs() -> io::Result<()> {
+    use std::os::unix::ffi::OsStrExt;
+    let tmp = std::env::temp_dir().join(format!("facts-{}", std::process::id()));
+    fs::create_dir(&tmp)?;
+    let root = tmp.join("tree");
+    fs::create_dir(&root)?;
+    let names: &[&[u8]] = &[
+        b"@hex:ff",
+        b"\xff",
+        b"\xfe",
+        b"a\tb\nc\r",
+        "普通檔案".as_bytes(),
+        "a\u{0085}b".as_bytes(),
+        b"bad\xffdir/file",
+    ];
+    let path = |name: &[u8]| root.join(std::ffi::OsStr::from_bytes(name));
+    fs::create_dir(path(b"bad\xffdir"))?;
+    for name in names {
+        fs::write(path(name), b"x")?;
+    }
+    let out = tmp.join("facts.tsv");
+    let mut report = Vec::new();
+    let rc = facts_into(root.to_str().unwrap(), out.to_str(), &mut report);
+    let rows = fs::read_to_string(&out)?;
+    fs::remove_dir_all(&tmp)?;
+    assert_eq!(rc, 0);
+    let summary = String::from_utf8(report).unwrap();
+    assert!(summary.contains("ok=true") && summary.contains("errors=0"));
+    assert!(summary.contains("bytes=7 files=7 dirs=2 "));
+    assert!(rows.contains("FACT_ROW\t普通檔案\t"));
+    let mut actual = std::collections::BTreeSet::new();
+    for row in rows.lines() {
+        let fields: Vec<_> = row.split('\t').collect();
+        assert_eq!(fields.len(), 11);
+        assert_eq!(fields[0], "FACT_ROW");
+        let bytes = match fields[1].strip_prefix("@hex:") {
+            Some(encoded) => restore_manifest::unhex(encoded).unwrap(),
+            None => fields[1].as_bytes().to_vec(),
+        };
+        assert!(actual.insert(bytes));
+    }
+    assert_eq!(actual.len(), names.len() + 1);
+    assert!(actual.contains(b"bad\xffdir".as_slice()));
+    assert!(names.iter().all(|name| actual.contains(*name)));
+    assert!(facts_relative(&root, &out).is_err());
+    assert!(manifest_relative(&root, &path(b"\xff")).is_err());
+    assert_ne!(facts_into(root.to_str().unwrap(), None, &mut Vec::new()), 0);
+    Ok(())
+}
+
 /// Faithful port of cmd_facts()/facts_walk(): a distinct row schema from
 /// scan-summary (FACT_ROW-prefixed, with dev/ino/nlink) - the previous
 /// implementation reused cmd_scan_summary's plain 7-field manifest row
 /// format for the optional output file, which is wrong for anything
 /// downstream that expects the real FACT_ROW shape.
 fn cmd_facts(root_s: &str, facts_out: Option<&str>) -> i32 {
+    facts_into(root_s, facts_out, &mut std::io::stdout().lock())
+}
+fn facts_into(root_s: &str, facts_out: Option<&str>, report: &mut dyn Write) -> i32 {
     if root_s.is_empty() {
         return 2;
     }
@@ -2009,7 +2388,7 @@ fn cmd_facts(root_s: &str, facts_out: Option<&str>) -> i32 {
     let top_meta = match fs::symlink_metadata(root) {
         Ok(m) => m,
         Err(e) => {
-            println!("FACTS_SUMMARY ok=false root={} exists=0 type=missing bytes=0 files=0 dirs=0 hasFiles=0 maxMtime=0 errors=1 hash=0 reason=stat_errno_{} elapsedMs={}", root_s, e.raw_os_error().unwrap_or(-1), start.elapsed().as_millis());
+            let _=writeln!(report,"FACTS_SUMMARY ok=false root={} exists=0 type=missing bytes=0 files=0 dirs=0 hasFiles=0 maxMtime=0 errors=1 hash=0 reason=stat_errno_{} elapsedMs={}", root_s, e.raw_os_error().unwrap_or(-1), start.elapsed().as_millis());
             return 1;
         }
     };
@@ -2030,7 +2409,7 @@ fn cmd_facts(root_s: &str, facts_out: Option<&str>) -> i32 {
     let mut res = ScanResult::default();
     let mut f = |p: &Path, m: &fs::Metadata, _depth: usize, _: &mut ScanResult| {
         if let Some(out) = maybe_out.as_mut() {
-            let rel = rel_path(root, p);
+            let rel = facts_relative(root, p)?;
             if !rel.is_empty() {
                 writeln!(
                     out,
@@ -2051,9 +2430,11 @@ fn cmd_facts(root_s: &str, facts_out: Option<&str>) -> i32 {
         Ok(())
     };
     let _ = walk_no_follow(root, root, 0, None, &mut res, &mut f);
-    if maybe_out.as_mut().is_some_and(|out| out.flush().is_err()) { res.errors += 1; }
+    if maybe_out.as_mut().is_some_and(|out| out.flush().is_err()) {
+        res.errors += 1;
+    }
     let rc = if res.errors == 0 { 0 } else { 1 };
-    println!(
+    let _=writeln!(report,
         "FACTS_SUMMARY ok={} root={} exists=1 type={} bytes={} files={} dirs={} hasFiles={} maxMtime={} errors={} hash=0 policy=facts-only elapsedMs={}",
         rc == 0, root_s, stat_kind(&top_meta), res.bytes, res.files, res.dirs,
         if res.files > 0 { 1 } else { 0 }, res.max_mtime, res.errors, start.elapsed().as_millis()
@@ -2061,6 +2442,14 @@ fn cmd_facts(root_s: &str, facts_out: Option<&str>) -> i32 {
     rc
 }
 fn cmd_scan_summary(root_s: &str, manifest_out: Option<&str>, label: &str) -> i32 {
+    cmd_scan_summary_into(root_s, manifest_out, label, &mut std::io::stdout().lock())
+}
+fn cmd_scan_summary_into(
+    root_s: &str,
+    manifest_out: Option<&str>,
+    label: &str,
+    report: &mut dyn Write,
+) -> i32 {
     if root_s.is_empty() {
         return 2;
     }
@@ -2069,7 +2458,7 @@ fn cmd_scan_summary(root_s: &str, manifest_out: Option<&str>, label: &str) -> i3
     let meta = match fs::symlink_metadata(root) {
         Ok(m) => m,
         Err(e) => {
-            println!("{}_SUMMARY ok=false root={} exists=0 type=missing bytes=0 files=0 dirs=0 hasFiles=0 maxMtime=0 errors=1 hash=0 reason=stat_errno_{} elapsedMs={}", label, root_s, e.raw_os_error().unwrap_or(-1), start.elapsed().as_millis());
+            if writeln!(report,"{}_SUMMARY ok=false root={} exists=0 type=missing bytes=0 files=0 dirs=0 hasFiles=0 maxMtime=0 errors=1 hash=0 reason=stat_errno_{} elapsedMs={}", label, root_s, e.raw_os_error().unwrap_or(-1), start.elapsed().as_millis()).is_err() {return 4;}
             return 1;
         }
     };
@@ -2096,7 +2485,7 @@ fn cmd_scan_summary(root_s: &str, manifest_out: Option<&str>, label: &str) -> i3
                 writeln!(
                     out,
                     "{}\t{}\t{:04o}\t{}\t{}\t{}\t{}",
-                    rel_path(root, p),
+                    manifest_relative(root, p)?,
                     stat_kind(m),
                     mode_octal(m),
                     m.uid(),
@@ -2109,12 +2498,17 @@ fn cmd_scan_summary(root_s: &str, manifest_out: Option<&str>, label: &str) -> i3
         Ok(())
     };
     let _ = walk_no_follow(root, root, 0, None, &mut res, &mut f);
-    if maybe_out.as_mut().is_some_and(|out| out.flush().is_err()) { res.errors += 1; }
+    if maybe_out.as_mut().is_some_and(|out| out.flush().is_err()) {
+        res.errors += 1;
+    }
     let rc = if res.errors == 0 { 0 } else { 1 };
-    println!("{}_SUMMARY ok={} root={} exists=1 type={} bytes={} files={} dirs={} hasFiles={} maxMtime={} errors={} hash=0 policy=facts-only elapsedMs={}", label, if rc==0 {"true"}else{"false"}, root_s, stat_kind(&meta), res.bytes, res.files, res.dirs, if res.files>0 {1}else{0}, res.max_mtime, res.errors, start.elapsed().as_millis());
+    if writeln!(report,"{}_SUMMARY ok={} root={} exists=1 type={} bytes={} files={} dirs={} hasFiles={} maxMtime={} errors={} hash=0 policy=facts-only elapsedMs={}", label, if rc==0 {"true"}else{"false"}, root_s, stat_kind(&meta), res.bytes, res.files, res.dirs, if res.files>0 {1}else{0}, res.max_mtime, res.errors, start.elapsed().as_millis()).is_err() {return 4;}
     rc
 }
 fn cmd_path_audit(root_s: &str, list: &str) -> i32 {
+    cmd_path_audit_into(root_s, list, &mut std::io::stdout().lock())
+}
+fn cmd_path_audit_into(root_s: &str, list: &str, report: &mut dyn Write) -> i32 {
     let start = Instant::now();
     if root_s.is_empty() || list.is_empty() {
         return 2;
@@ -2122,14 +2516,14 @@ fn cmd_path_audit(root_s: &str, list: &str) -> i32 {
     let root = match fs::canonicalize(root_s) {
         Ok(p) => p,
         Err(_) => {
-            println!("PATH_AUDIT_SUMMARY ok=false root={} rows=0 bad=0 escaped=0 mountCross=0 hash=0 reason=root_invalid elapsedMs={}",root_s,start.elapsed().as_millis());
+            if writeln!(report,"PATH_AUDIT_SUMMARY ok=false root={} rows=0 bad=0 escaped=0 mountCross=0 hash=0 reason=root_invalid elapsedMs={}",root_s,start.elapsed().as_millis()).is_err() {return 4;}
             return 3;
         }
     };
     let root_meta = match fs::symlink_metadata(&root) {
         Ok(m) if m.is_dir() => m,
         _ => {
-            println!("PATH_AUDIT_SUMMARY ok=false root={} rows=0 bad=0 escaped=0 mountCross=0 hash=0 reason=root_invalid elapsedMs={}",root_s,start.elapsed().as_millis());
+            if writeln!(report,"PATH_AUDIT_SUMMARY ok=false root={} rows=0 bad=0 escaped=0 mountCross=0 hash=0 reason=root_invalid elapsedMs={}",root_s,start.elapsed().as_millis()).is_err() {return 4;}
             return 3;
         }
     };
@@ -2174,7 +2568,8 @@ fn cmd_path_audit(root_s: &str, list: &str) -> i32 {
                 if cross {
                     mount_cross += 1;
                 }
-                println!(
+                if writeln!(
+                    report,
                     "{}\t1\t{}\t{:04o}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}",
                     p,
                     stat_kind(&m),
@@ -2191,21 +2586,30 @@ fn cmd_path_audit(root_s: &str, list: &str) -> i32 {
                     } else {
                         real_s
                     }
-                );
+                )
+                .is_err()
+                {
+                    return 4;
+                }
             }
             Err(e) => {
                 bad += 1;
                 missing += 1;
                 escaped += 1;
-                println!(
+                if writeln!(
+                    report,
                     "{}\t0\tmissing\t0000\t0\t0\t0\t0\t1\t0\t{}\t-",
                     p,
                     e.raw_os_error().unwrap_or(-1)
-                );
+                )
+                .is_err()
+                {
+                    return 4;
+                }
             }
         }
     }
-    println!("PATH_AUDIT_SUMMARY ok={} root={} rows={} bad={} escaped={} missing={} mountCross={} hash=0 policy=facts-only elapsedMs={}", if bad==0{"true"}else{"false"}, root.to_string_lossy(), rows,bad,escaped,missing,mount_cross,start.elapsed().as_millis());
+    if writeln!(report,"PATH_AUDIT_SUMMARY ok={} root={} rows={} bad={} escaped={} missing={} mountCross={} hash=0 policy=facts-only elapsedMs={}", if bad==0{"true"}else{"false"}, root.to_string_lossy(), rows,bad,escaped,missing,mount_cross,start.elapsed().as_millis()).is_err() {return 4;}
     if bad == 0 {
         0
     } else {
@@ -2227,7 +2631,7 @@ fn read_selinux_label(path: &Path) -> Result<String, i32> {
         Ok(v) => v,
         Err(_) => return Err(22),
     };
-    let name = CString::new("security.selinux").unwrap();
+    let name = c"security.selinux".to_owned();
     let mut buf = vec![0u8; 256];
     let n = unsafe {
         lgetxattr(
@@ -2523,19 +2927,38 @@ fn cmd_file_size_human_batch(paths: &[String]) -> i32 {
     for (i, path) in paths.iter().enumerate() {
         let n = match fs::symlink_metadata(path) {
             Ok(m) => m.len(),
-            Err(e) => { eprintln!("speedscan: size fact unavailable: {}: {}", path, e); 0 }
+            Err(e) => {
+                eprintln!("speedscan: size fact unavailable: {}: {}", path, e);
+                0
+            }
         };
-        if i != 0 { output.push('\t'); }
+        if i != 0 {
+            output.push('\t');
+        }
         output.push_str(&speedbackup_native_rs::display_size::binary(n as f64));
     }
     let mut out = io::stdout().lock();
-    if writeln!(out, "{}", output).is_ok() { 0 } else { 1 }
+    if writeln!(out, "{}", output).is_ok() {
+        0
+    } else {
+        1
+    }
 }
 
-fn collect_appdetails_path(paths: &mut Vec<Vec<u8>>, path_bytes: &mut usize, bytes: &[u8]) -> io::Result<()> {
-    if bytes.contains(&b'\n') || bytes.contains(&b'\r')
-        || paths.len() >= 100_000 || path_bytes.saturating_add(bytes.len()) > 32 * 1024 * 1024 {
-        return Err(io::Error::new(io::ErrorKind::InvalidData, "appdetails path output limit/encoding"));
+fn collect_appdetails_path(
+    paths: &mut Vec<Vec<u8>>,
+    path_bytes: &mut usize,
+    bytes: &[u8],
+) -> io::Result<()> {
+    if bytes.contains(&b'\n')
+        || bytes.contains(&b'\r')
+        || paths.len() >= 100_000
+        || path_bytes.saturating_add(bytes.len()) > 32 * 1024 * 1024
+    {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "appdetails path output limit/encoding",
+        ));
     }
     *path_bytes += bytes.len();
     paths.push(bytes.to_vec());
@@ -2612,15 +3035,21 @@ fn cmd_appdetails_index(
             return 3;
         }
     }
-    let mut out = match File::create(out_s) {
-        Ok(f) => f,
-        Err(e) => {
-            eprintln!(
-                "speedscan: appdetails-index open output failed: {}: {}",
-                out_s,
-                c_strerror(&e)
-            );
-            return 4;
+    // Path indexes are published only after a complete walk. The facts report
+    // retains its streaming format and partial-result policy.
+    let mut out = if paths_sort.is_some() {
+        None
+    } else {
+        match File::create(out_s) {
+            Ok(f) => Some(f),
+            Err(e) => {
+                eprintln!(
+                    "speedscan: appdetails-index open output failed: {}: {}",
+                    out_s,
+                    c_strerror(&e)
+                );
+                return 4;
+            }
         }
     };
     let mut paths: Vec<Vec<u8>> = Vec::new();
@@ -2640,7 +3069,7 @@ fn cmd_appdetails_index(
             if paths_sort.is_some() {
                 let bytes = p.as_os_str().as_bytes();
                 // A line protocol cannot represent newlines. Do not emit ambiguous paths.
-                // Bound buffering; callers may use their existing GNU fallback on failure.
+                // Abort on overflow without replacing the existing index.
                 collect_appdetails_path(&mut paths, &mut path_bytes, bytes)?;
                 rows += 1;
                 return Ok(());
@@ -2656,10 +3085,11 @@ fn cmd_appdetails_index(
                 parent
             };
             writeln!(
-                out,
+                out.as_mut()
+                    .ok_or_else(|| io::Error::other("missing report writer"))?,
                 "{}\t{}\t{}\t{}",
-                app,
-                p.to_string_lossy(),
+                tsv_sanitize(&app),
+                tsv_sanitize(&p.to_string_lossy()),
                 m.len(),
                 m.mtime()
             )?;
@@ -2669,71 +3099,36 @@ fn cmd_appdetails_index(
     };
     let traversal = walk_no_follow(root, root, 0, Some(max_u), &mut res, &mut f);
     if let Some(sorted) = paths_sort {
-        if traversal.is_err() || res.errors != 0 { return 1; }
-        if sorted { paths.sort_unstable(); }
-        let mut writer = BufWriter::new(out);
-        for path in paths {
-            if writer.write_all(&path).and_then(|_| writer.write_all(b"\n")).is_err() { return 1; }
+        if traversal.is_err() || res.errors != 0 {
+            return 1;
         }
-        if writer.flush().is_err() { return 1; }
+        if sorted {
+            paths.sort_unstable();
+        }
+        let mut bytes = Vec::with_capacity(path_bytes + paths.len());
+        for path in paths {
+            bytes.extend_from_slice(&path);
+            bytes.push(b'\n');
+        }
+        if let Err(e) = publish_file::publish_bytes_guarded(
+            &bytes,
+            Path::new(out_s),
+            Some(0o600),
+            false,
+            &mut || Ok(()),
+        ) {
+            eprintln!("speedscan: appdetails-paths publish: {e}");
+            return 4;
+        }
         println!("{}", rows);
         return 0;
     }
     println!("APPDETAILS_INDEX ok={} root={} out={} rows={} errors={} maxdepth={} mindepth={} elapsedMs={} policy=facts-only", if res.errors==0{"true"}else{"partial"},root_s,out_s,rows,res.errors,max,min,start.elapsed().as_millis());
-    if traversal.is_ok() && out.flush().is_ok() { 0 } else { 1 }
-}
-fn cmd_file_list_abs_filter(
-    root_s: &str,
-    out_s: &str,
-    skip_appdetails: &str,
-    exclude_prefix: Option<&str>,
-) -> i32 {
-    let start = Instant::now();
-    if root_s.is_empty() || out_s.is_empty() {
-        return 2;
+    if traversal.is_ok() && out.is_some_and(|mut file| file.flush().is_ok()) {
+        0
+    } else {
+        1
     }
-    let root = Path::new(root_s);
-    match fs::symlink_metadata(root) {
-        Ok(m) if m.is_dir() => {}
-        _ => return 3,
-    }
-    let mut out = match File::create(out_s) {
-        Ok(f) => f,
-        Err(_) => return 4,
-    };
-    let skip = skip_appdetails == "1";
-    let prefix = exclude_prefix.filter(|s| *s != "-").unwrap_or("");
-    let mut res = ScanResult::default();
-    let mut rows = 0u64;
-    let mut f = |p: &Path, m: &fs::Metadata, _: usize, _: &mut ScanResult| {
-        if m.is_dir() {
-            if !prefix.is_empty() && has_prefix_path(p, prefix) {
-                return Ok(());
-            }
-            return Ok(());
-        }
-        if m.is_file() {
-            if skip {
-                let bn = p
-                    .file_name()
-                    .map(|n| n.to_string_lossy().into_owned())
-                    .unwrap_or_default();
-                if bn == "app_details.json" {
-                    return Ok(());
-                }
-            }
-            if !prefix.is_empty() && has_prefix_path(p, prefix) {
-                return Ok(());
-            }
-            writeln!(out, "{}", p.to_string_lossy())?;
-            rows += 1;
-        }
-        Ok(())
-    };
-    let traversal = speedbackup_native_rs::walk_no_follow_except(root, root, 0, None, &mut res, &mut f, Path::new(prefix));
-    let errors = res.errors;
-    println!("FILE_LIST_ABS_FILTER ok={} root={} out={} rows={} errors={} skipAppDetails={} elapsedMs={} policy=facts-only",if errors==0{"true"}else{"partial"},root_s,out_s,rows,errors,if skip{1}else{0},start.elapsed().as_millis());
-    if traversal.is_ok() && out.flush().is_ok() { 0 } else { 1 }
 }
 fn cmd_selected_list(applist: &str, blacklist: &str, out_s: &str, blacklist_mode: &str) -> i32 {
     let start = Instant::now();
@@ -2760,8 +3155,10 @@ fn cmd_selected_list(applist: &str, blacklist: &str, out_s: &str, blacklist_mode
                     }
                 }
             }
-            Err(e) if e.kind() == io::ErrorKind::NotFound => {},
-            Err(e) => { note_io::<()>(Err(e)); }
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+            Err(e) => {
+                note_io::<()>(Err(e));
+            }
         }
     }
     let full = blacklist_mode == "1" || blacklist_mode == "true";
@@ -2886,8 +3283,12 @@ fn cmd_backup_prescan_exact_input(
     details_s: &str,
     stats_s: &str,
     prepared: Option<prescan_rows::Plan>,
+    output: &mut dyn std::io::Write,
 ) -> i32 {
-    let start = prepared.as_ref().map(|plan| plan.started).unwrap_or_else(Instant::now);
+    let start = prepared
+        .as_ref()
+        .map(|plan| plan.started)
+        .unwrap_or_else(Instant::now);
     if exact_rows_s.is_empty()
         || dir_tar_map_s.is_empty()
         || details_s.is_empty()
@@ -2904,57 +3305,60 @@ fn cmd_backup_prescan_exact_input(
     if let Some(plan) = prepared {
         rows = plan.rows;
         dir_map = plan.dir_map;
-        need_apk.extend(rows.iter().filter(|row| row.kind == "APK").map(|row| row.pkg.clone()));
+        need_apk.extend(
+            rows.iter()
+                .filter(|row| row.kind == "APK")
+                .map(|row| row.pkg.clone()),
+        );
     } else {
-    let rf = match File::open(exact_rows_s) {
-        Ok(v) => v,
-        Err(e) => {
-            eprintln!(
-                "speedscan: exact-input rows open failed: {}: {}",
-                exact_rows_s,
-                c_strerror(&e)
-            );
-            return 3;
-        }
-    };
-    let mut br = BufReader::new(rf);
-    let mut buf = Vec::<u8>::new();
-    while let Some(line) = next_c_line_lossy(&mut br, &mut buf) {
-        if line.is_empty() {
-            continue;
-        }
-        let mut c = line.splitn(5, '\t');
-        let kind = match c.next() {
-            Some(v) => v,
-            None => continue,
+        let rf = match File::open(exact_rows_s) {
+            Ok(v) => v,
+            Err(e) => {
+                eprintln!(
+                    "speedscan: exact-input rows open failed: {}: {}",
+                    exact_rows_s,
+                    c_strerror(&e)
+                );
+                return 3;
+            }
         };
-        let app = match c.next() {
-            Some(v) => v,
-            None => continue,
-        };
-        let pkg = match c.next() {
-            Some(v) => v,
-            None => continue,
-        };
-        let entry = match c.next() {
-            Some(v) => v,
-            None => continue,
-        };
-        let _cur = c.next();
-        if kind != "APK" && kind != "DIR" {
-            continue;
+        let mut br = BufReader::new(rf);
+        let mut buf = Vec::<u8>::new();
+        while let Some(line) = next_c_line_lossy(&mut br, &mut buf) {
+            if line.is_empty() {
+                continue;
+            }
+            let mut c = line.splitn(5, '\t');
+            let kind = match c.next() {
+                Some(v) => v,
+                None => continue,
+            };
+            let app = match c.next() {
+                Some(v) => v,
+                None => continue,
+            };
+            let pkg = match c.next() {
+                Some(v) => v,
+                None => continue,
+            };
+            let entry = match c.next() {
+                Some(v) => v,
+                None => continue,
+            };
+            let _cur = c.next();
+            if kind != "APK" && kind != "DIR" {
+                continue;
+            }
+            if kind == "APK" {
+                need_apk.insert(pkg.to_string());
+            }
+            rows.push(ExactRow {
+                kind: kind.to_string(),
+                app: app.to_string(),
+                pkg: pkg.to_string(),
+                entry: entry.to_string(),
+            });
         }
-        if kind == "APK" {
-            need_apk.insert(pkg.to_string());
-        }
-        rows.push(ExactRow {
-            kind: kind.to_string(),
-            app: app.to_string(),
-            pkg: pkg.to_string(),
-            entry: entry.to_string(),
-        });
-    }
-
     }
     if !prepared_input && rows.iter().any(|r| r.kind == "DIR") {
         let df = match File::open(dir_tar_map_s) {
@@ -3161,7 +3565,7 @@ fn cmd_backup_prescan_exact_input(
     if stats.flush().is_err() {
         return 10;
     }
-    println!("BACKUP_PRESCAN_EXACT_INPUT_BATCH ok=true bytes={} archives={} apkRows={} apkPackages={} apkFiles={} dirRows={} elapsedMs={} schema=speedscan.backup_prescan_exact_input_batch.v1",total,rows.len(),apk_rows,need_apk.len(),apk_files,dir_rows,elapsed);
+    if writeln!(output,"BACKUP_PRESCAN_EXACT_INPUT_BATCH ok=true bytes={} archives={} apkRows={} apkPackages={} apkFiles={} dirRows={} elapsedMs={} schema=speedscan.backup_prescan_exact_input_batch.v1",total,rows.len(),apk_rows,need_apk.len(),apk_files,dir_rows,elapsed).is_err(){return 10}
     0
 }
 
@@ -3256,21 +3660,102 @@ fn cmd_backup_prescan_summary(args: CmdBackupPrescanSummaryArgs<'_>) -> i32 {
         remote_stream,
         remote_type,
     } = args;
+    let start = Instant::now();
+    let result = (|| -> io::Result<PrescanTotals> {
+        let selected = read_lines(Path::new(selected))?;
+        let sizes = if apkmap == "-" {
+            None
+        } else {
+            Some(read_lines(Path::new(apkmap))?)
+        };
+        prescan_totals(
+            selected,
+            sizes,
+            dirsizes,
+            rskip,
+            lskip,
+            remote_stream,
+            remote_type,
+        )
+    })();
+    let PrescanTotals {
+        app_count,
+        excluded,
+        apk,
+        appdata,
+        ext,
+        media_total,
+        cache_total,
+        total,
+        remote_skip,
+        local_skip,
+        expected,
+        partial_media,
+        media_mapped,
+        cache_mapped,
+    } = match result {
+        Ok(t) => t,
+        Err(e) => {
+            eprintln!("prescan summary: {e}");
+            return 4;
+        }
+    };
+    let body=format!(
+        "apps\t{}\nexcludedApps\t{}\napk\t{}\nappData\t{}\nexternal\t{}\nmediaCustom\t{}\nexcludedCache\t{}\ntotal\t{}\nremoteSkip\t{}\nlocalSkip\t{}\nexpected\t{}\npartialMedia\t{}\nmediaMapped\t{}\ncacheMapped\t{}\n",
+        app_count,excluded,apk,appdata,ext,media_total,cache_total,total,remote_skip,local_skip,expected,partial_media,media_mapped,cache_mapped
+    );
+    let mut out = match File::create(out_s) {
+        Ok(f) => f,
+        Err(_) => return 4,
+    };
+    if let Err(error) = out.write_all(body.as_bytes()) {
+        eprintln!("prescan summary output: {error}");
+        return 4;
+    }
+    println!("BACKUP_PRESCAN_SUMMARY_NATIVE ok=true out={} apps={} total={} expected={} elapsedMs={} policy=facts-only",out_s,app_count,total,expected,start.elapsed().as_millis());
+    0
+}
+
+struct PrescanTotals {
+    app_count: u64,
+    excluded: u64,
+    apk: u64,
+    appdata: u64,
+    ext: u64,
+    media_total: u64,
+    cache_total: u64,
+    total: u64,
+    remote_skip: u64,
+    local_skip: u64,
+    expected: u64,
+    partial_media: i32,
+    media_mapped: u64,
+    cache_mapped: u64,
+}
+fn prescan_totals(
+    selected_lines: Vec<String>,
+    apk_lines: Option<Vec<String>>,
+    dirsizes: &str,
+    rskip: &str,
+    lskip: &str,
+    remote_stream: &str,
+    remote_type: &str,
+) -> io::Result<PrescanTotals> {
     macro_rules! sum {
         ($left:expr, $right:expr) => {
             match ($left).checked_add($right) {
                 Some(value) => value,
-                None => { eprintln!("prescan summary size overflow"); return 4; }
+                None => return Err(io::Error::other("prescan summary size overflow")),
             }
         };
     }
-    let start = Instant::now();
+
     let mut app_count = 0u64;
     let mut excluded = 0u64;
     let mut per: HashMap<String, AppSumEntry> = HashMap::new();
     // read_selected_for_summary(): split only the first three TABs.  The nd
     // field retains any remaining TAB bytes, so "1\textra" is not nodata.
-    let selected_lines = match read_lines(Path::new(selected)) { Ok(v) => v, Err(e) => { eprintln!("selected summary input: {e}"); return 4; } };
+
     for l in selected_lines {
         let mut it = l.splitn(4, '\t');
         let kind = match it.next() {
@@ -3310,7 +3795,7 @@ fn cmd_backup_prescan_summary(args: CmdBackupPrescanSummaryArgs<'_>) -> i32 {
     let mut media_cache_keys = HashSet::new();
     // add_dirsize_to_summary(): first two TABs only; size retains the suffix.
     if dirsizes != "-" {
-        let lines = match read_lines(Path::new(dirsizes)) { Ok(v) => v, Err(e) => { eprintln!("size summary input: {e}"); return 4; } };
+        let lines = read_lines(Path::new(dirsizes))?;
         for l in lines {
             let mut it = l.splitn(3, '\t');
             let pkg = match it.next() {
@@ -3329,7 +3814,9 @@ fn cmd_backup_prescan_summary(args: CmdBackupPrescanSummaryArgs<'_>) -> i32 {
             if pkg == "__speedbackup_custom_media__" {
                 if typ.starts_with("media_") {
                     if typ.contains("_exclude_cache") {
-                        if let Some(key) = typ.strip_suffix("_exclude_cache") { media_cache_keys.insert(key.to_string()); }
+                        if let Some(key) = typ.strip_suffix("_exclude_cache") {
+                            media_cache_keys.insert(key.to_string());
+                        }
                         media_cache = sum!(media_cache, sz);
                         cache_mapped = sum!(cache_mapped, 1);
                     } else {
@@ -3354,8 +3841,7 @@ fn cmd_backup_prescan_summary(args: CmdBackupPrescanSummaryArgs<'_>) -> i32 {
         }
     }
     // add_apk_to_summary(): first TAB only; the entire suffix is parsed.
-    if apkmap != "-" {
-        let lines = match read_lines(Path::new(apkmap)) { Ok(v) => v, Err(e) => { eprintln!("APK summary input: {e}"); return 4; } };
+    if let Some(lines) = apk_lines {
         for l in lines {
             let mut it = l.splitn(2, '\t');
             let pkg = match it.next() {
@@ -3422,21 +3908,27 @@ fn cmd_backup_prescan_summary(args: CmdBackupPrescanSummaryArgs<'_>) -> i32 {
     } else {
         0
     };
-    let partial_media: i32 = if !media_keys.is_empty() && media_keys == media_cache_keys { 0 } else { 1 };
-    let body=format!(
-        "apps\t{}\nexcludedApps\t{}\napk\t{}\nappData\t{}\nexternal\t{}\nmediaCustom\t{}\nexcludedCache\t{}\ntotal\t{}\nremoteSkip\t{}\nlocalSkip\t{}\nexpected\t{}\npartialMedia\t{}\nmediaMapped\t{}\ncacheMapped\t{}\n",
-        app_count,excluded,apk,appdata,ext,media_total,cache_total,total,remote_skip,local_skip,expected,partial_media,media_mapped,cache_mapped
-    );
-    let mut out = match File::create(out_s) {
-        Ok(f) => f,
-        Err(_) => return 4,
+    let partial_media: i32 = if !media_keys.is_empty() && media_keys == media_cache_keys {
+        0
+    } else {
+        1
     };
-    if let Err(error) = out.write_all(body.as_bytes()) {
-        eprintln!("prescan summary output: {error}");
-        return 4;
-    }
-    println!("BACKUP_PRESCAN_SUMMARY_NATIVE ok=true out={} apps={} total={} expected={} elapsedMs={} policy=facts-only",out_s,app_count,total,expected,start.elapsed().as_millis());
-    0
+    Ok(PrescanTotals {
+        app_count,
+        excluded,
+        apk,
+        appdata,
+        ext,
+        media_total,
+        cache_total,
+        total,
+        remote_skip,
+        local_skip,
+        expected,
+        partial_media,
+        media_mapped,
+        cache_mapped,
+    })
 }
 fn cmd_backup_root_index(root_s: &str, out_s: &str, maxdepth_s: Option<&str>) -> i32 {
     let start = Instant::now();
@@ -3484,8 +3976,8 @@ fn cmd_backup_root_index(root_s: &str, out_s: &str, maxdepth_s: Option<&str>) ->
                 out,
                 "{}\t{}\t{}\t{}\t{}\t{}",
                 kind,
-                p.to_string_lossy(),
-                name,
+                tsv_sanitize(&p.to_string_lossy()),
+                tsv_sanitize(&name),
                 depth,
                 m.mtime(),
                 if m.is_file() { m.len() } else { 0 }
@@ -3496,7 +3988,11 @@ fn cmd_backup_root_index(root_s: &str, out_s: &str, maxdepth_s: Option<&str>) ->
     };
     let traversal = walk_no_follow(root, root, 0, Some(max), &mut res, &mut f);
     println!("BACKUP_ROOT_INDEX ok={} root={} out={} rows={} errors={} maxdepth={} elapsedMs={} policy=facts-only",if res.errors==0{"true"}else{"partial"},root_s,out_s,rows,res.errors,max,start.elapsed().as_millis());
-    if traversal.is_ok() && out.flush().is_ok() { 0 } else { 1 }
+    if traversal.is_ok() && out.flush().is_ok() {
+        0
+    } else {
+        1
+    }
 }
 #[repr(C)]
 #[derive(Clone, Copy, Default)]
@@ -3575,7 +4071,6 @@ fn path_prefix_match_rs(path: &str, mp: &str) -> bool {
     }
     path.len() == mp.len() || path.as_bytes().get(mp.len()) == Some(&b'/')
 }
-
 
 fn mountinfo_fgets_chunks(body: &[u8]) -> Vec<&[u8]> {
     // C fgets(line[8192]): at most 8191 bytes per call, and a long physical
@@ -3656,45 +4151,40 @@ fn mountinfo_lookup_rs(target: &str) -> (String, String, String) {
     }
     (best_fs, best_mp, best_src)
 }
+fn storage_capacity(path: &str) -> io::Result<(u64, u64, u64, u64)> {
+    let c_path = CString::new(path).map_err(io::Error::other)?;
+    let mut vfs = StatVfs::default();
+    if unsafe { statvfs(c_path.as_ptr(), &mut vfs) } != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    let unit = if vfs.f_frsize == 0 {
+        vfs.f_bsize
+    } else {
+        vfs.f_frsize
+    };
+    let bytes = |n: u64| n.checked_mul(unit as u64).ok_or(io::ErrorKind::InvalidData);
+    let total = bytes(vfs.f_blocks as u64)?;
+    let used = total.saturating_sub(bytes(vfs.f_bfree as u64)?);
+    let avail = bytes(vfs.f_bavail as u64)?;
+    let denom = u128::from(used) + u128::from(avail);
+    let pct = if denom == 0 {
+        0
+    } else {
+        (u128::from(used) * 100).div_ceil(denom) as u64
+    };
+    Ok((total, used, avail, pct))
+}
 fn cmd_storage_summary(path_s: &str, capacity_only: bool) -> i32 {
     if path_s.is_empty() {
         return 2;
     }
-    let c_path = match CString::new(Path::new(path_s).as_os_str().as_bytes()) {
-        Ok(v) => v,
-        Err(_) => {
-            eprintln!(
-                "storage-summary: statvfs failed path={} errno={}",
-                path_s, 22
-            );
+    let (total, used, avail, use_pct) = match storage_capacity(path_s) {
+        Ok(values) => values,
+        Err(e) => {
+            eprintln!("storage-summary: statvfs failed path={path_s} error={e}");
             return 1;
         }
     };
-    let mut vfs = StatVfs::default();
-    let rc = unsafe { statvfs(c_path.as_ptr(), &mut vfs as *mut StatVfs) };
-    if rc != 0 {
-        let errno = std::io::Error::last_os_error().raw_os_error().unwrap_or(-1);
-        eprintln!(
-            "storage-summary: statvfs failed path={} errno={}",
-            path_s, errno
-        );
-        return 1;
-    }
-    let bsize = if vfs.f_frsize != 0 {
-        vfs.f_frsize
-    } else {
-        vfs.f_bsize
-    };
-    let total = vfs.f_blocks.wrapping_mul(bsize);
-    let freeb = vfs.f_bfree.wrapping_mul(bsize);
-    let avail = vfs.f_bavail.wrapping_mul(bsize);
-    let used = total.saturating_sub(freeb);
-    let denom = used.wrapping_add(avail);
-    let use_pct = used
-        .wrapping_mul(100)
-        .wrapping_add(denom.wrapping_sub(1))
-        .checked_div(denom)
-        .unwrap_or(0);
     if capacity_only {
         println!(
             "CAPACITY_V1\t{avail}\t{use_pct}\t{}",
@@ -3729,125 +4219,7 @@ fn cmd_storage_summary(path_s: &str, capacity_only: bool) -> i32 {
     );
     0
 }
-fn checksum_list_walk_rs(
-    out: &mut File,
-    root_s: &str,
-    path: &Path,
-    root_len: usize,
-    rows: &mut u64,
-    errors: &mut u64,
-) -> i32 {
-    let _depth = match WalkDepthGuard::enter() {
-        Ok(g) => g,
-        Err(_) => {
-            *errors += 1;
-            return 1;
-        }
-    };
-    let m = match fs::symlink_metadata(path) {
-        Ok(v) => v,
-        Err(_) => {
-            *errors = (*errors).wrapping_add(1);
-            return 1;
-        }
-    };
-    if m.is_file() {
-        let raw = path.as_os_str().as_bytes();
-        let mut rel = if root_len <= raw.len() {
-            &raw[root_len..]
-        } else {
-            &[][..]
-        };
-        if rel.first() == Some(&b'/') {
-            rel = &rel[1..];
-        }
-        let rel_s = String::from_utf8_lossy(rel);
-        let (h, ok) = match fnv1a64_file(path) {
-            Ok(v) => (v, true),
-            Err(_) => (0, false),
-        };
-        note_io(writeln!(
-            out,
-            "{}\t{}\t{}\t{:016x}\t{}",
-            rel_s,
-            m.len(),
-            m.mtime(),
-            h,
-            if ok { "OK" } else { "READ_ERROR" }
-        ));
-        *rows = (*rows).wrapping_add(1);
-        if !ok {
-            *errors = (*errors).wrapping_add(1);
-            return 1;
-        }
-        return 0;
-    }
-    if !m.is_dir() {
-        return 0;
-    }
-    let rd = match fs::read_dir(path) {
-        Ok(v) => v,
-        Err(_) => {
-            *errors = (*errors).wrapping_add(1);
-            return 1;
-        }
-    };
-    let mut rc = 0;
-    for ent in rd {
-        let ent = match ent {
-            Ok(v) => v,
-            Err(_) => { *errors += 1; rc = 1; continue; },
-        };
-        if !path_len_c_join_ok(path, ent.file_name().as_os_str()) {
-            *errors = (*errors).wrapping_add(1);
-            rc = 1;
-            continue;
-        }
-        if checksum_list_walk_rs(out, root_s, &ent.path(), root_len, rows, errors) != 0 {
-            rc = 1;
-        }
-    }
-    let _ = root_s;
-    rc
-}
 
-fn cmd_checksum_list(root_s: &str, out_s: &str) -> i32 {
-    if root_s.is_empty() || out_s.is_empty() {
-        return 2;
-    }
-    let mut out = match File::create(out_s) {
-        Ok(f) => f,
-        Err(e) => {
-            eprintln!(
-                "speedscan: checksum-list open failed: {}: {}",
-                out_s,
-                c_strerror(&e)
-            );
-            return 3;
-        }
-    };
-    note_io(writeln!(
-        out,
-        "#schema\tspeedbackup.checksum_list.v1\n#fields\trel\tbytes\tmtime\tfnv64\tstatus"
-    ));
-    let mut root_len = root_s.len();
-    let rb = root_s.as_bytes();
-    while root_len > 1 && rb[root_len - 1] == b'/' {
-        root_len -= 1;
-    }
-    let mut rows = 0u64;
-    let mut errors = 0u64;
-    let rc = checksum_list_walk_rs(
-        &mut out,
-        root_s,
-        Path::new(root_s),
-        root_len,
-        &mut rows,
-        &mut errors,
-    );
-    note_io(writeln!(out, "#summary\trows={}\terrors={}\trc={}", rows, errors, rc));
-    rc
-}
 fn cmd_manifest_verify(root_s: &str, manifest: &str, prefix_restore: bool) -> i32 {
     let restore_start = Instant::now();
     if prefix_restore {
@@ -3995,8 +4367,8 @@ fn cmd_run_tmpdir_facts(base: &str, out_s: &str, prefix: Option<&str>) -> i32 {
                 note_io(writeln!(
                     out,
                     "{}\t{}\t{}\t{:04o}\t{}\t{}\t{}\t{}\t{}",
-                    name,
-                    path.to_string_lossy(),
+                    tsv_sanitize(&name),
+                    tsv_sanitize(&path.to_string_lossy()),
                     stat_kind(&m),
                     mode_octal(&m),
                     m.uid(),
@@ -4017,40 +4389,46 @@ fn cmd_run_tmpdir_facts(base: &str, out_s: &str, prefix: Option<&str>) -> i32 {
         1
     }
 }
+fn zst_file_facts(path_s: &str, out: &mut impl std::io::Write) -> std::io::Result<bool> {
+    if path_s.chars().any(char::is_control) {
+        return Err(io::ErrorKind::InvalidInput.into());
+    }
+    use std::os::unix::fs::OpenOptionsExt;
+    writeln!(out, "#schema\tspeedbackup.zst_file_facts.v1")?;
+    writeln!(
+        out,
+        "#fields\tpath\texists\tregular\tbytes\tmtime\tzstdMagic"
+    )?;
+    let Ok(meta) = fs::symlink_metadata(path_s) else {
+        writeln!(out, "{path_s}\t0\t0\t0\t0\t0")?;
+        return Ok(false);
+    };
+    let mut bytes = [0; 4];
+    let valid = meta.is_file()
+        && fs::OpenOptions::new()
+            .read(true)
+            .custom_flags(
+                speedbackup_native_rs::O_NOFOLLOW_NATIVE | speedbackup_native_rs::O_NONBLOCK,
+            )
+            .open(path_s)
+            .and_then(|mut f| f.read_exact(&mut bytes))
+            .is_ok()
+        && bytes == [0x28, 0xb5, 0x2f, 0xfd];
+    writeln!(
+        out,
+        "{path_s}\t1\t{}\t{}\t{}\t{}",
+        u8::from(meta.is_file()),
+        meta.len(),
+        meta.mtime(),
+        u8::from(valid)
+    )?;
+    Ok(valid)
+}
 fn cmd_zst_file_facts(path_s: &str) -> i32 {
     if path_s.is_empty() {
         return 2;
     }
-    println!("#schema\tspeedbackup.zst_file_facts.v1");
-    println!("#fields\tpath\texists\tregular\tbytes\tmtime\tzstdMagic");
-    let mut magic = 0;
-    match fs::metadata(path_s) {
-        Ok(m) => {
-            if let Ok(mut f) = File::open(path_s) {
-                let mut h = [0u8; 4];
-                if f.read_exact(&mut h).is_ok() && h == [0x28, 0xb5, 0x2f, 0xfd] {
-                    magic = 1;
-                }
-            }
-            println!(
-                "{}\t1\t{}\t{}\t{}\t{}",
-                path_s,
-                if m.is_file() { 1 } else { 0 },
-                m.len(),
-                m.mtime(),
-                magic
-            );
-            if m.is_file() && magic == 1 {
-                0
-            } else {
-                1
-            }
-        }
-        Err(_) => {
-            println!("{}\t0\t0\t0\t0\t0", path_s);
-            1
-        }
-    }
+    i32::from(!zst_file_facts(path_s, &mut std::io::stdout().lock()).unwrap_or(false))
 }
 
 fn unescape_mountinfo(s: &str) -> String {
@@ -4081,7 +4459,7 @@ fn strip_android_emulated_view(p: &str) -> String {
 
 fn resolve_real_mount_from_mountinfo(path_s: &str, mountinfo: &str) -> Option<String> {
     let target = strip_android_emulated_view(path_s);
-    let mut entries: Vec<(String, String, String)> = Vec::new();
+    let mut entries = Vec::new();
     for line in mountinfo.lines() {
         let fields: Vec<&str> = line.split_whitespace().collect();
         if fields.len() < 9 {
@@ -4096,23 +4474,22 @@ fn resolve_real_mount_from_mountinfo(path_s: &str, mountinfo: &str) -> Option<St
         let root = unescape_mountinfo(fields[3]);
         let mp = unescape_mountinfo(fields[4]);
         let src = unescape_mountinfo(fields[sep + 2]);
-        entries.push((root, mp, src));
+        entries.push((root, mp, src, fields[2]));
     }
     let mut best_len: isize = -1;
-    let mut best_src: Option<&str> = None;
-    for (_, mp, src) in &entries {
+    let mut best_src = None;
+    for (_, mp, src, dev) in &entries {
         let matched = mp == &target
             || (mp == "/" && target.starts_with('/'))
-            || (target.starts_with(mp.as_str())
-                && target.as_bytes().get(mp.len()) == Some(&b'/'));
-        if matched && (mp.len() as isize) > best_len {
+            || (target.starts_with(mp.as_str()) && target.as_bytes().get(mp.len()) == Some(&b'/'));
+        if matched && (mp.len() as isize) >= best_len {
             best_len = mp.len() as isize;
-            best_src = Some(src.as_str());
+            best_src = Some((src.as_str(), *dev));
         }
     }
-    let r_src = best_src?;
-    for (root, mp, src) in &entries {
-        if src == r_src && root == "/" {
+    let (r_src, device) = best_src?;
+    for (root, mp, _, dev) in entries.iter().rev() {
+        if *dev == device && root == "/" {
             return Some(mp.clone());
         }
     }
@@ -4123,10 +4500,13 @@ fn resolve_real_mount_from_mountinfo(path_s: &str, mountinfo: &str) -> Option<St
 }
 
 fn cmd_resolve_real_mount(path_s: &str) -> i32 {
+    println!("{}", resolved_mount(path_s));
+    0
+}
+fn resolved_mount(path_s: &str) -> String {
     use std::os::unix::fs::FileTypeExt;
     if path_s.is_empty() {
-        println!();
-        return 0;
+        return String::new();
     }
     let p = fs::canonicalize(path_s)
         .ok()
@@ -4138,13 +4518,11 @@ fn cmd_resolve_real_mount(path_s: &str) -> i32 {
     if let Some(out) = resolved {
         if let Ok(meta) = fs::metadata(&out) {
             if meta.is_dir() || meta.file_type().is_block_device() {
-                println!("{out}");
-                return 0;
+                return out;
             }
         }
     }
-    println!("{p}");
-    0
+    p
 }
 
 fn collect_appdetails_paths(root: &Path) -> io::Result<Vec<PathBuf>> {
@@ -4192,30 +4570,48 @@ fn cmd_check_json_batch_list(list: &str, workers_s: Option<&str>) -> i32 {
     // has at most 32 MiB of paths and 100,000 single-byte newline separators.
     let mut raw = Vec::new();
     let limit = 32 * 1024 * 1024 + 100_000;
-    if File::open(list).and_then(|f| f.take(limit + 1).read_to_end(&mut raw)).is_err()
-        || raw.len() as u64 > limit || (!raw.is_empty() && raw.last() != Some(&b'\n')) {
+    if File::open(list)
+        .and_then(|f| f.take(limit + 1).read_to_end(&mut raw))
+        .is_err()
+        || raw.len() as u64 > limit
+        || (!raw.is_empty() && raw.last() != Some(&b'\n'))
+    {
         return 3;
     }
     let mut paths = Vec::new();
     for row in raw.split_inclusive(|b| *b == b'\n') {
-        let name = &row[..row.len()-1];
-        if name.is_empty() || name.contains(&0) || name.contains(&b'\r') || paths.len() >= 100_000 { return 3; }
+        let name = &row[..row.len() - 1];
+        if name.is_empty() || name.contains(&0) || name.contains(&b'\r') || paths.len() >= 100_000 {
+            return 3;
+        }
         let path = Path::new(std::ffi::OsStr::from_bytes(name));
-        if path.file_name() != Some(std::ffi::OsStr::new("app_details.json")) { return 3; }
+        if path.file_name() != Some(std::ffi::OsStr::new("app_details.json")) {
+            return 3;
+        }
         paths.push(path.to_owned());
     }
     check_json_paths_batch(&paths, workers_s, true)
 }
 
-fn check_json_paths_batch(paths: &[PathBuf], workers_s: Option<&str>, trailer: bool) -> i32 {
+type MetadataCheck = (&'static str, String, String);
+fn check_json_rows(
+    paths: &[PathBuf],
+    workers_s: Option<&str>,
+    mut progress: impl FnMut(usize, usize),
+) -> io::Result<Vec<MetadataCheck>> {
     use std::os::unix::fs::OpenOptionsExt;
     let workers = parse_worker_count(workers_s).min(paths.len().max(1));
     let next_idx = std::sync::atomic::AtomicUsize::new(0);
-    let results: Vec<std::sync::Mutex<Option<(&'static str, String, String)>>> =
-        (0..paths.len()).map(|_| std::sync::Mutex::new(None)).collect();
+    let mut results = vec![None; paths.len()];
+    if !paths.is_empty() {
+        progress(0, paths.len());
+    }
     std::thread::scope(|s| {
+        let (tx, rx) = std::sync::mpsc::channel();
         for _ in 0..workers {
-            s.spawn(|| loop {
+            let tx = tx.clone();
+            let next_idx = &next_idx;
+            s.spawn(move || loop {
                 let idx = next_idx.fetch_add(1, Ordering::Relaxed);
                 if idx >= paths.len() {
                     break;
@@ -4227,10 +4623,17 @@ fn check_json_paths_batch(paths: &[PathBuf], workers_s: Option<&str>, trailer: b
                     .map(|n| n.to_string_lossy().replace(['\t', '\r', '\n'], "_"))
                     .unwrap_or_else(|| "/".into());
                 let full_path = path.to_string_lossy().replace(['\t', '\r', '\n'], "_");
-                let read = fs::OpenOptions::new().read(true)
-                    .custom_flags(speedbackup_native_rs::O_NOFOLLOW_NATIVE | speedbackup_native_rs::O_NONBLOCK)
-                    .open(path).and_then(|mut file| {
-                        if !file.metadata()?.is_file() { return Err(io::Error::other("not a regular metadata file")); }
+                let read = fs::OpenOptions::new()
+                    .read(true)
+                    .custom_flags(
+                        speedbackup_native_rs::O_NOFOLLOW_NATIVE
+                            | speedbackup_native_rs::O_NONBLOCK,
+                    )
+                    .open(path)
+                    .and_then(|mut file| {
+                        if !file.metadata()?.is_file() {
+                            return Err(io::Error::other("not a regular metadata file"));
+                        }
                         let mut raw = String::new();
                         file.read_to_string(&mut raw)?;
                         Ok(raw)
@@ -4249,76 +4652,56 @@ fn check_json_paths_batch(paths: &[PathBuf], workers_s: Option<&str>, trailer: b
                     },
                     _ => "CORRUPT",
                 };
-                if let Ok(mut slot) = results[idx].lock() {
-                    *slot = Some((status, dir_name, full_path));
+                if tx.send((idx, (status, dir_name, full_path))).is_err() {
+                    break;
                 }
             });
         }
+        drop(tx);
+        for (done, (idx, row)) in rx.into_iter().enumerate() {
+            results[idx] = Some(row);
+            progress(done + 1, paths.len());
+        }
     });
-    let mut corrupt = 0usize;
-    let mut out = io::BufWriter::new(io::stdout().lock());
-    for slot in results {
-        let Ok(Some((status, dir_name, full_path))) = slot.into_inner() else { return 3; };
-        if status == "CORRUPT" { corrupt += 1; }
-        if writeln!(out, "{status}\t{dir_name}\t{full_path}").is_err() { return 3; }
-    }
-    if trailer && writeln!(out, "END\t{}", paths.len()).is_err() { return 3; }
-    if out.flush().is_err() { return 3; }
-    if corrupt > 0 { 1 } else { 0 }
+    results
+        .into_iter()
+        .map(|slot| slot.ok_or_else(|| io::Error::other("missing metadata scan result")))
+        .collect()
 }
 
-fn verify_one_archive(path: &Path, zstd_bin: &str, tar_bin: &str) -> bool {
-    use std::process::{Command, Stdio};
-    let name = match path.file_name().and_then(|n| n.to_str()) {
-        Some(n) => n,
-        None => return false,
+fn check_json_paths_batch(paths: &[PathBuf], workers_s: Option<&str>, trailer: bool) -> i32 {
+    let Ok(results) = check_json_rows(paths, workers_s, |_, _| {}) else {
+        return 3;
     };
-    if name.ends_with(".zst") {
-        let mut h = [0u8; 4];
-        let ok_magic = File::open(path)
-            .and_then(|mut f| f.read_exact(&mut h))
-            .map(|_| h == [0x28, 0xb5, 0x2f, 0xfd])
-            .unwrap_or(false);
-        if !ok_magic {
-            return false;
+    let mut corrupt = 0usize;
+    let mut out = io::BufWriter::new(io::stdout().lock());
+    for (status, dir_name, full_path) in results {
+        if status == "CORRUPT" {
+            corrupt += 1;
         }
-        let Ok(mut zstd) = Command::new(zstd_bin)
-            .arg("-dc")
-            .arg(path)
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null())
-            .spawn()
-        else {
-            return false;
-        };
-        let Some(zstd_out) = zstd.stdout.take() else {
-            let _ = zstd.kill();
-            let _ = zstd.wait();
-            return false;
-        };
-        let tar_status = Command::new(tar_bin)
-            .args(["-tf", "-"])
-            .stdin(Stdio::from(zstd_out))
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status();
-        let zstd_status = zstd.wait();
-        matches!(
-            (tar_status, zstd_status),
-            (Ok(ts), Ok(zs)) if ts.success() && zs.success()
-        )
-    } else if name.ends_with(".tar") {
-        Command::new(tar_bin)
-            .arg("-tf")
-            .arg(path)
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status()
-            .map(|s| s.success())
-            .unwrap_or(false)
-    } else {
-        false
+        if writeln!(out, "{status}\t{dir_name}\t{full_path}").is_err() {
+            return 3;
+        }
     }
+    if trailer && writeln!(out, "END\t{}", paths.len()).is_err() {
+        return 3;
+    }
+    if out.flush().is_err() {
+        return 3;
+    }
+    if corrupt > 0 {
+        1
+    } else {
+        0
+    }
+}
+
+fn verify_one_archive(path: &Path, zstd: &str, tar: &str) -> bool {
+    let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
+        return false;
+    };
+    (name.ends_with(".tar") || name.ends_with(".zst"))
+        && archive_pipeline::verify_listing(path, zstd, tar, name.ends_with(".zst")).is_ok()
 }
 
 fn cmd_check_archive_batch(
@@ -4327,13 +4710,39 @@ fn cmd_check_archive_batch(
     tar_bin: &str,
     workers_s: Option<&str>,
 ) -> i32 {
+    let mut out = io::BufWriter::new(io::stdout().lock());
+    let result = check_archives(
+        root_s,
+        zstd_bin,
+        tar_bin,
+        workers_s,
+        |_, _| {},
+        |status, name, file| writeln!(out, "{status}\t{name}\t{file}"),
+    );
+    let (folders, checked, failed) = result.unwrap_or((0, 0, 1));
+    if writeln!(out, "#SUMMARY\t{folders}\t{checked}\t{failed}")
+        .and_then(|_| out.flush())
+        .is_err()
+    {
+        return 1;
+    }
+    i32::from(checked == 0 || failed != 0)
+}
+
+fn check_archives(
+    root_s: &str,
+    zstd_bin: &str,
+    tar_bin: &str,
+    workers_s: Option<&str>,
+    mut progress: impl FnMut(usize, usize),
+    mut emit: impl FnMut(&str, &str, &str) -> io::Result<()>,
+) -> io::Result<(usize, usize, usize)> {
     let root = Path::new(root_s);
-    let scan_error = |path: &Path, error: io::Error| {
+    let mut scan_error = |path: &Path, error: io::Error| {
         let label = path.to_string_lossy().replace(['\t', '\r', '\n'], "_");
         eprintln!("archive scan {label}: {error}");
-        println!("SCAN_ERROR\t{label}\t{label}");
-        println!("#SUMMARY\t0\t0\t1");
-        1
+        emit("SCAN_ERROR", &label, &label)?;
+        Err(error)
     };
     let app_jsons = match collect_appdetails_paths(root) {
         Ok(paths) => paths,
@@ -4342,9 +4751,12 @@ fn cmd_check_archive_batch(
     let folder_count = app_jsons.len();
     let mut jobs: Vec<(String, PathBuf)> = Vec::new();
     for jp in &app_jsons {
-        let folder = jp.parent().expect("app_details path has parent");
-        let folder_name = folder.file_name().unwrap_or_default()
-            .to_string_lossy().replace(['\t', '\r', '\n'], "_");
+        let folder = jp.parent().ok_or(io::ErrorKind::InvalidInput)?;
+        let folder_name = folder
+            .file_name()
+            .unwrap_or_default()
+            .to_string_lossy()
+            .replace(['\t', '\r', '\n'], "_");
         let entries = match fs::read_dir(folder) {
             Ok(entries) => entries,
             Err(e) => return scan_error(folder, e),
@@ -4363,46 +4775,118 @@ fn cmd_check_archive_batch(
             }
         }
     }
-    jobs.sort_by(|a,b| a.1.cmp(&b.1));
+    jobs.sort_by(|a, b| a.1.cmp(&b.1));
     let workers = parse_worker_count(workers_s).min(jobs.len().max(1));
     let next_idx = std::sync::atomic::AtomicUsize::new(0);
-    let results: Vec<std::sync::Mutex<Option<bool>>> =
-        (0..jobs.len()).map(|_| std::sync::Mutex::new(None)).collect();
+    // Publish completion order immediately. Preserve sorted results for CLI consumers.
+    let mut results = vec![false; jobs.len()];
+    if !jobs.is_empty() {
+        progress(0, jobs.len());
+    }
     std::thread::scope(|s| {
+        let (tx, rx) = std::sync::mpsc::channel();
         for _ in 0..workers {
-            s.spawn(|| loop {
-                let idx = next_idx.fetch_add(1, Ordering::Relaxed);
+            let tx = tx.clone();
+            let jobs = &jobs;
+            let next = &next_idx;
+            s.spawn(move || loop {
+                let idx = next.fetch_add(1, Ordering::Relaxed);
                 if idx >= jobs.len() {
                     break;
                 }
                 let ok = verify_one_archive(&jobs[idx].1, zstd_bin, tar_bin);
-                if let Ok(mut slot) = results[idx].lock() {
-                    *slot = Some(ok);
+                if tx.send((idx, ok)).is_err() {
+                    break;
                 }
             });
+        }
+        drop(tx);
+        for (n, (idx, ok)) in rx.into_iter().enumerate() {
+            results[idx] = ok;
+            progress(n + 1, jobs.len());
         }
     });
     let mut checked = 0usize;
     let mut failed = 0usize;
-    let mut out = io::BufWriter::new(io::stdout().lock());
     for (idx, (folder_name, path)) in jobs.iter().enumerate() {
-        let ok = results[idx].lock().ok().and_then(|g| *g).unwrap_or(false);
+        let ok = results[idx];
         checked += 1;
         if !ok {
             failed += 1;
         }
         let status = if ok { "OK" } else { "FAIL" };
         let path_clean = path.to_string_lossy().replace(['\t', '\r', '\n'], "_");
-        let _ = writeln!(out, "{status}\t{folder_name}\t{path_clean}");
+        emit(status, folder_name, &path_clean)?;
     }
-    let _ = writeln!(out, "#SUMMARY\t{folder_count}\t{checked}\t{failed}");
-    let _ = out.flush();
-    if checked > 0 && failed == 0 { 0 } else { 1 }
+    Ok((folder_count, checked, failed))
+}
+
+#[test]
+fn json_progress_counts_corrupt_and_valid_rows() -> io::Result<()> {
+    let root = std::env::temp_dir().join(format!("json_progress_{}", std::process::id()));
+    fs::create_dir(&root)?;
+    let paths = [root.join("a"), root.join("b")];
+    fs::write(&paths[0], "{")?;
+    fs::write(&paths[1], "{}")?;
+    let mut events = Vec::new();
+    let rows = check_json_rows(&paths, Some("4"), |n, t| events.push((n, t)))?;
+    fs::remove_dir_all(root)?;
+    assert_eq!(events, [(0, 2), (1, 2), (2, 2)]);
+    assert_eq!(rows[0].0, "CORRUPT");
+    assert_ne!(rows[1].0, "CORRUPT");
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires installed Android tar and zstd tools"]
+fn real_zstd_progress_and_order() -> io::Result<()> {
+    let root = std::env::temp_dir().join(format!("zstd_progress_{}", std::process::id()));
+    fs::create_dir(&root)?;
+    let folder = root.join("Sample");
+    fs::create_dir(&folder)?;
+    fs::write(folder.join("app_details.json"), "{}")?;
+    // Empty tar with full record padding, compressed with Zstd.
+    let compressed: &[u8] = &[
+        40, 181, 47, 253, 96, 0, 39, 77, 0, 0, 16, 0, 0, 1, 0, 251, 135, 7, 88,
+    ];
+    for i in 0..12 {
+        fs::write(
+            folder.join(format!("item{i:02}.tar.zst")),
+            if i == 2 { &compressed[..7] } else { compressed },
+        )?;
+    }
+    let mut events = Vec::new();
+    let mut results = Vec::new();
+    let summary = check_archives(
+        root.to_str().ok_or(io::ErrorKind::InvalidInput)?,
+        "zstd",
+        "tar",
+        Some("4"),
+        |n, t| events.push((n, t)),
+        |status, _, path| {
+            results.push((status.to_owned(), path.to_owned()));
+            Ok(())
+        },
+    )?;
+    fs::remove_dir_all(root)?;
+    assert_eq!(events, (0..=12).map(|n| (n, 12)).collect::<Vec<_>>());
+    assert_eq!(summary, (1, 12, 1));
+    assert_eq!(results[2].0, "FAIL");
+    assert!(results.windows(2).all(|w| w[0].1 < w[1].1));
+    Ok(())
 }
 
 #[cfg(test)]
 mod batch_v1324_tests {
     use super::*;
+    #[test]
+    fn stacked_mounts_use_top_device_not_shared_source() {
+        let mi = "1 0 0:1 / /dev rw - tmpfs tmpfs rw\n2 0 0:2 / /other rw - tmpfs tmpfs rw\n3 0 0:1 /a /dest rw - tmpfs tmpfs rw\n4 0 0:2 /b /dest rw - tmpfs tmpfs rw\n";
+        assert_eq!(
+            resolve_real_mount_from_mountinfo("/dest/x", mi).as_deref(),
+            Some("/other")
+        );
+    }
     #[test]
     fn resolve_real_mount_strips_fuse_and_resolves_bind() {
         let mi = "30 1 253:1 / /data rw,relatime - ext4 /dev/block/dm-1 rw\n\
@@ -4413,7 +4897,8 @@ mod batch_v1324_tests {
             Some("/mnt/YAWAsau")
         );
         assert_eq!(
-            resolve_real_mount_from_mountinfo("/mnt/installer/0/emulated/0/虛擬分區", mi).as_deref(),
+            resolve_real_mount_from_mountinfo("/mnt/installer/0/emulated/0/虛擬分區", mi)
+                .as_deref(),
             Some("/mnt/YAWAsau")
         );
         assert_eq!(
@@ -4425,7 +4910,10 @@ mod batch_v1324_tests {
     #[test]
     fn check_json_metadata_classifies_valid_warn_and_corrupt() {
         assert!(profile::check_json_metadata("{bad json").is_err());
-        assert_eq!(profile::check_json_metadata(r#"{"only":"partial"}"#), Ok(false));
+        assert_eq!(
+            profile::check_json_metadata(r#"{"only":"partial"}"#),
+            Ok(false)
+        );
     }
 }
 /// Faithful port of skip_rel_prefix(): strips leading '/' characters, then
@@ -4610,7 +5098,11 @@ fn pack_plan_walk_rs(
     for ent in rd {
         let ent = match ent {
             Ok(v) => v,
-            Err(_) => { res.errors += 1; rc = 1; continue; },
+            Err(_) => {
+                res.errors += 1;
+                rc = 1;
+                continue;
+            }
         };
         if !path_len_c_join_ok(path, ent.file_name().as_os_str()) {
             res.errors = res.errors.wrapping_add(1);
@@ -4653,7 +5145,9 @@ fn cmd_tree_pack_plan(root_s: &str, out_s: &str, exclude: &str, max_rows_s: Opti
         }
     };
     let max_rows = parse_u64_default(max_rows_s, 0);
-    let ex = load_set(exclude);
+    let Ok(ex) = load_set_checked(exclude) else {
+        return 4;
+    };
     note_io(writeln!(out, "#schema\tspeedbackup.tree_pack_plan.v1"));
     let _=writeln!(out,"#fields\trel\ttype\tmode\tuid\tgid\tbytes\tblocks512\tmtime\tdev\tino\tnlink\tpackable\treason");
     let mut res = PackPlanResult::default();
@@ -4789,7 +5283,11 @@ fn app_media_walk_rs(args: AppMediaWalkRsArgs<'_>) -> i32 {
     for ent in rd {
         let ent = match ent {
             Ok(v) => v,
-            Err(_) => { res.errors += 1; rc = 1; continue; },
+            Err(_) => {
+                res.errors += 1;
+                rc = 1;
+                continue;
+            }
         };
         if !path_len_c_join_ok(path, ent.file_name().as_os_str()) {
             res.errors = res.errors.wrapping_add(1);
@@ -4836,7 +5334,7 @@ fn cmd_app_media_index(
         );
         return 3;
     }
-    let maxd = (parse_u64_default(maxdepth_s, 3) as i32).clamp(1, 32) as usize;
+    let maxd = parse_u64_default(maxdepth_s, 3).clamp(1, 32) as usize;
     let maxr = parse_u64_default(maxrows_s, 20000);
     let mut out = match File::create(out_s) {
         Ok(f) => f,
@@ -4849,7 +5347,9 @@ fn cmd_app_media_index(
             return 4;
         }
     };
-    let ex = load_set(exclude);
+    let Ok(ex) = load_set_checked(exclude) else {
+        return 4;
+    };
     let _=writeln!(out,"#schema\tspeedbackup.app_media_index.v1\n#fields\trel\ttype\tmode\tuid\tgid\tbytes\tblocks512\tmtime\tdepth");
     let mut res = AppMediaResultRs::default();
     let walk_rc = app_media_walk_rs(AppMediaWalkRsArgs {
@@ -4977,7 +5477,11 @@ fn entry_facts_walk(
     for ent in rd {
         let ent = match ent {
             Ok(v) => v,
-            Err(_) => { res.errors += 1; rc = 1; continue; },
+            Err(_) => {
+                res.errors += 1;
+                rc = 1;
+                continue;
+            }
         };
         if !path_len_c_join_ok(path, ent.file_name().as_os_str()) {
             res.errors = res.errors.wrapping_add(1);
@@ -5020,7 +5524,9 @@ fn cmd_entry_size_facts(root_s: &str, out_s: &str, exclude: &str, max_rows_s: Op
         }
     };
     let max_rows = parse_u64_default(max_rows_s, 0);
-    let ex = load_set(exclude);
+    let Ok(ex) = load_set_checked(exclude) else {
+        return 4;
+    };
     note_io(writeln!(out, "#schema\tspeedbackup.entry_size_facts.v1"));
     note_io(writeln!(
         out,
@@ -5169,17 +5675,25 @@ fn cmd_changed_entry_facts(manifest: &str, out_s: &str) -> i32 {
 }
 
 fn read_tsv_rows_required(path: &str) -> Vec<Vec<String>> {
-    if path == "-" { return Vec::new(); }
+    if path == "-" {
+        return Vec::new();
+    }
     match File::open(path) {
         Ok(f) => read_tsv_reader(f),
-        Err(e) => { note_io::<()>(Err(e)); Vec::new() }
+        Err(e) => {
+            note_io::<()>(Err(e));
+            Vec::new()
+        }
     }
 }
 fn read_tsv_rows(path: &str) -> Vec<Vec<String>> {
     let f = match File::open(path) {
         Ok(v) => v,
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Vec::new(),
-        Err(e) => { note_io::<()>(Err(e)); return Vec::new(); },
+        Err(e) => {
+            note_io::<()>(Err(e));
+            return Vec::new();
+        }
     };
     read_tsv_reader(f)
 }
@@ -5241,7 +5755,10 @@ impl FingerprintMatch {
     fn load(summary: &str) -> Self {
         let mut current = HashMap::new();
         let mut old = HashMap::new();
-        if let Ok(path) = env::var("SPEEDSCAN_FINGERPRINT_MAP") {
+        if let Some(path) = env::var("SPEEDSCAN_FINGERPRINT_MAP")
+            .ok()
+            .filter(|v| !v.is_empty())
+        {
             for r in read_tsv_rows(&path) {
                 if r.len() >= 3 && r[2].starts_with("stat-v1-") {
                     current.insert((r[0].clone(), r[1].clone()), r[2].clone());
@@ -5359,7 +5876,9 @@ fn cmd_local_fastskip_join(args: &[String]) -> i32 {
         }
     }
     // Never turn incomplete facts into an authoritative skip decision.
-    if COMMAND_IO_FAILED.load(Ordering::Relaxed) { return 4; }
+    if COMMAND_IO_FAILED.get() {
+        return 4;
+    }
     let mut fast = 0u64;
     let mut misses = 0u64;
     let mut miss_apps: HashSet<String> = HashSet::new();
@@ -5623,12 +6142,16 @@ fn cmd_local_fastskip_join(args: &[String]) -> i32 {
     0
 }
 
-fn full_dirsize_enabled_entries(backup_mode:&str)->&'static [&'static str] {
+fn full_dirsize_enabled_entries(backup_mode: &str) -> &'static [&'static str] {
     // Preserve manifest ordering without allocating a vector for every package.
-    if backup_mode=="true" {&["user","user_de","data","obb","media"]} else {&[]}
+    if backup_mode == "true" {
+        &["user", "user_de", "data", "obb", "media"]
+    } else {
+        &[]
+    }
 }
 
-fn cmd_dir_size_manifest(args: &[String]) -> i32 {
+fn cmd_dir_size_manifest(flow: &mut ScanIo<'_>, args: &[String]) -> i32 {
     if args.len() < 9 {
         return 2;
     }
@@ -5640,7 +6163,7 @@ fn cmd_dir_size_manifest(args: &[String]) -> i32 {
     let android_root = &args[6];
     let user_root = &args[7];
     let user_de_root = &args[8];
-    let f = match File::open(pkg_list) {
+    let f = match flow.reader(pkg_list) {
         Ok(v) => v,
         Err(_) => return 3,
     };
@@ -5682,11 +6205,11 @@ fn cmd_dir_size_manifest(args: &[String]) -> i32 {
     }
     let manifest_rows = primary_rows + auxiliary_rows;
     note_io(manifest.flush());
-    println!("DIR_SIZE_MANIFEST packages={} primaryRows={} auxiliaryRows={} manifestRows={} existsRows={} elapsedMs={} schema=speedscan.dir_size_manifest.v1",packages,primary_rows,auxiliary_rows,manifest_rows,primary_rows,start.elapsed().as_millis());
+    note_io(writeln!(flow.output, "DIR_SIZE_MANIFEST packages={} primaryRows={} auxiliaryRows={} manifestRows={} existsRows={} elapsedMs={} schema=speedscan.dir_size_manifest.v1",packages,primary_rows,auxiliary_rows,manifest_rows,primary_rows,start.elapsed().as_millis()));
     0
 }
 
-fn cmd_backup_entry_presence_map(args: &[String]) -> i32 {
+fn cmd_backup_entry_presence_map(flow: &mut ScanIo<'_>, args: &[String]) -> i32 {
     if args.len() < 8 {
         return 2;
     }
@@ -5726,11 +6249,11 @@ fn cmd_backup_entry_presence_map(args: &[String]) -> i32 {
     for (pkg, entry) in found.iter() {
         note_io(writeln!(out, "{}\t{}", tsv_sanitize(pkg), entry));
     }
-    println!("BACKUP_ENTRY_PRESENCE_MAP selected={} rows={} schema=speedscan.backup_entry_presence_map.v1",rows.len(),found.len());
+    note_io(writeln!(flow.output, "BACKUP_ENTRY_PRESENCE_MAP selected={} rows={} schema=speedscan.backup_entry_presence_map.v1",rows.len(),found.len()));
     0
 }
 
-fn cmd_payload_archive_set(args: &[String]) -> i32 {
+fn cmd_payload_archive_set(flow: &mut ScanIo<'_>, args: &[String]) -> i32 {
     if args.len() < 4 {
         return 2;
     }
@@ -5771,10 +6294,11 @@ fn cmd_payload_archive_set(args: &[String]) -> i32 {
     for (app, entry) in rows.iter() {
         note_io(writeln!(out, "{}\t{}", tsv_sanitize(app), entry));
     }
-    println!(
+    note_io(writeln!(
+        flow.output,
         "PAYLOAD_ARCHIVE_SET rows={} schema=speedscan.payload_archive_set.v1",
         rows.len()
-    );
+    ));
     0
 }
 
@@ -5803,44 +6327,74 @@ fn path_for_backup_entry(
     }
 }
 
-fn presize_enabled_entries(backup_mode:&str,nodata:bool,pkg:&str)->&'static [&'static str] {
-    if backup_mode=="true"&&!nodata&&pkg!="bin.mt.plus" {&["data","obb","media","user","user_de"]} else {&[]}
+fn presize_enabled_entries(backup_mode: &str, nodata: bool, pkg: &str) -> &'static [&'static str] {
+    if backup_mode == "true" && !nodata && pkg != "bin.mt.plus" {
+        &["data", "obb", "media", "user", "user_de"]
+    } else {
+        &[]
+    }
 }
 
 // v4 retains typed rows until tiny-directory filtering is complete. Standalone
 // plans stream directly; neither path serializes a manifest just to parse it again.
 trait PresizeManifest {
-    fn row(&mut self,pkg:&str,entry:&str,path:&str);
-    fn finish(&mut self)->io::Result<()>;
+    fn row(&mut self, pkg: &str, entry: &str, path: &str);
+    fn finish(&mut self) -> io::Result<()>;
 }
 impl PresizeManifest for BufWriter<File> {
-    fn row(&mut self,pkg:&str,entry:&str,path:&str){note_io(writeln!(self,"{}\t{}\t{}",tsv_sanitize(pkg),entry,tsv_sanitize(path)));}
-    fn finish(&mut self)->io::Result<()>{self.flush()}
+    fn row(&mut self, pkg: &str, entry: &str, path: &str) {
+        note_io(writeln!(
+            self,
+            "{}\t{}\t{}",
+            tsv_sanitize(pkg),
+            entry,
+            tsv_sanitize(path)
+        ));
+    }
+    fn finish(&mut self) -> io::Result<()> {
+        self.flush()
+    }
 }
-impl PresizeManifest for Vec<[String;3]> {
-    fn row(&mut self,pkg:&str,entry:&str,path:&str){self.push([tsv_sanitize(pkg),entry.to_owned(),tsv_sanitize(path)]);}
-    fn finish(&mut self)->io::Result<()>{Ok(())}
+impl PresizeManifest for Vec<[String; 3]> {
+    fn row(&mut self, pkg: &str, entry: &str, path: &str) {
+        self.push([tsv_sanitize(pkg), entry.to_owned(), tsv_sanitize(path)]);
+    }
+    fn finish(&mut self) -> io::Result<()> {
+        Ok(())
+    }
 }
 #[derive(Default)]
 struct PresizeFacts {
-    manifest:Vec<[String;3]>,
-    old_sizes:HashMap<(String,String),String>,
-    old_missing_apps:HashSet<String>,
-    archive_rows:usize,
+    manifest: Vec<[String; 3]>,
+    old_sizes: HashMap<(String, String), String>,
+    old_missing_apps: HashSet<String>,
+    archive_rows: usize,
 }
-fn write_presize_manifest_entry<W:PresizeManifest>(out: &mut W, pkg: &str, entry: &str, path: &str) -> (u64, u64) {
-    out.row(pkg,entry,path);
+fn write_presize_manifest_entry<W: PresizeManifest>(
+    out: &mut W,
+    pkg: &str,
+    entry: &str,
+    path: &str,
+) -> (u64, u64) {
+    out.row(pkg, entry, path);
     let mut aux = 0u64;
     let base = Path::new(path);
     let mut maybe_add = |suffix: &str, child: &str| {
         let p = base.join(child);
         if fs::metadata(&p).map(|m| m.is_dir()).unwrap_or(false) {
-            out.row(pkg,&format!("{}_exclude_{}",entry,suffix),&p.to_string_lossy());
+            out.row(
+                pkg,
+                &format!("{}_exclude_{}", entry, suffix),
+                &p.to_string_lossy(),
+            );
             aux += 1;
         }
     };
     match entry {
-        "user" | "user_de" => {maybe_add("cache", "cache");maybe_add("code_cache", "code_cache");}
+        "user" | "user_de" => {
+            maybe_add("cache", "cache");
+            maybe_add("code_cache", "code_cache");
+        }
         "data" | "obb" | "media" => maybe_add("cache", "cache"),
         _ => {}
     }
@@ -5848,8 +6402,8 @@ fn write_presize_manifest_entry<W:PresizeManifest>(out: &mut W, pkg: &str, entry
 }
 
 // Group once by package so row lookups borrow strings instead of allocating tuple keys.
-type PresizePresence=HashMap<String,HashSet<String>>;
-struct WritePresizeExistingEntriesArgs<'a,W:PresizeManifest> {
+type PresizePresence = HashMap<String, HashSet<String>>;
+struct WritePresizeExistingEntriesArgs<'a, W: PresizeManifest> {
     out: &'a mut W,
     diag: &'a mut dyn Write,
     dexists: &'a PresizePresence,
@@ -5863,7 +6417,9 @@ struct WritePresizeExistingEntriesArgs<'a,W:PresizeManifest> {
     user_de_root: &'a str,
 }
 
-fn write_presize_existing_entries<W:PresizeManifest>(args: WritePresizeExistingEntriesArgs<'_,W>) -> (u64, u64) {
+fn write_presize_existing_entries<W: PresizeManifest>(
+    args: WritePresizeExistingEntriesArgs<'_, W>,
+) -> (u64, u64) {
     let WritePresizeExistingEntriesArgs {
         out,
         diag,
@@ -5877,7 +6433,9 @@ fn write_presize_existing_entries<W:PresizeManifest>(args: WritePresizeExistingE
         user_root,
         user_de_root,
     } = args;
-    let Some(existing)=dexists.get(pkg) else{return (0,0)};
+    let Some(existing) = dexists.get(pkg) else {
+        return (0, 0);
+    };
     let mut rows = 0u64;
     let mut aux_rows = 0u64;
     for &entry in presize_enabled_entries(backup_mode, nodata, pkg) {
@@ -5950,15 +6508,25 @@ fn tiny_dir_probe(path: &Path, limit: u64, max_nodes: usize) -> TinyDirProbe {
             }
         }
     }
+    if total == 0 && (nodes != 1 || !fs::symlink_metadata(path).is_ok_and(|m| m.is_dir())) {
+        return TinyDirProbe::Unknown;
+    }
     TinyDirProbe::Tiny(total)
 }
 
 fn archive_exists_local(backup_root: &str, app: &str, entry: &str) -> bool {
     let base = Path::new(backup_root).join(app);
     if !matches!(std::fs::symlink_metadata(base.join(format!("{}.tar.incomplete", entry))),
-        Err(ref e) if e.kind() == std::io::ErrorKind::NotFound) { return false; }
-    fs::metadata(base.join(format!("{}.tar", entry))).map(|m| m.is_file() && m.len() > 0).unwrap_or(false)
-        || fs::metadata(base.join(format!("{}.tar.zst", entry))).map(|m| m.is_file() && m.len() > 0).unwrap_or(false)
+        Err(ref e) if e.kind() == std::io::ErrorKind::NotFound)
+    {
+        return false;
+    }
+    fs::metadata(base.join(format!("{}.tar", entry)))
+        .map(|m| m.is_file() && m.len() > 0)
+        .unwrap_or(false)
+        || fs::metadata(base.join(format!("{}.tar.zst", entry)))
+            .map(|m| m.is_file() && m.len() > 0)
+            .unwrap_or(false)
 }
 
 struct RewritePresizeStatsV4Args<'a> {
@@ -6015,16 +6583,21 @@ fn rewrite_presize_stats_v4(args: RewritePresizeStatsV4Args<'_>) -> bool {
     set("plannerElapsedMs", planner_ms.to_string());
     set("tinyProbeElapsedMs", tiny_ms.to_string());
     set("totalElapsedMs", total_ms.to_string());
-    let mut out = match File::create(path) {
-        Ok(v) => v,
-        Err(_) => return false,
-    };
+    let mut out = Vec::new();
     for (k, v) in rows {
         if writeln!(out, "{}\t{}", k, v).is_err() {
             return false;
         }
     }
-    true
+    !COMMAND_IO_FAILED.get()
+        && publish_file::publish_bytes_guarded(
+            &out,
+            Path::new(path),
+            Some(0o600),
+            false,
+            &mut || Ok(()),
+        )
+        .is_ok()
 }
 
 struct RunFastskipPresizePlanV4AfterFactsArgs<'a> {
@@ -6052,6 +6625,7 @@ struct RunFastskipPresizePlanV4AfterFactsArgs<'a> {
 }
 
 fn run_fastskip_presize_plan_v4_after_facts(
+    flow: &mut ScanIo<'_>,
     args: RunFastskipPresizePlanV4AfterFactsArgs<'_>,
 ) -> i32 {
     let RunFastskipPresizePlanV4AfterFactsArgs {
@@ -6078,15 +6652,39 @@ fn run_fastskip_presize_plan_v4_after_facts(
         log_prefix,
     } = args;
     let planner_start = Instant::now();
-    let mut facts=PresizeFacts::default();
-    let rc = run_presize_plan(PresizePlanInputs{summary,state,exists:out_exists,archives:out_archives,blackset,out_manifest,out_stats,out_diag,backup_mode,blacklist_mode,android_root,user_root,user_de_root},selected_rows,Some(&mut facts));
+    let mut facts = PresizeFacts::default();
+    let rc = run_presize_plan(
+        flow,
+        PresizePlanInputs {
+            summary,
+            state,
+            exists: out_exists,
+            archives: out_archives,
+            blackset,
+            out_manifest,
+            out_stats,
+            out_diag,
+            backup_mode,
+            blacklist_mode,
+            android_root,
+            user_root,
+            user_de_root,
+        },
+        selected_rows,
+        Some(&mut facts),
+    );
     let planner_ms = planner_start.elapsed().as_millis();
     if rc != 0 {
         return rc;
     }
 
     let tiny_start = Instant::now();
-    let PresizeFacts{manifest:manifest_rows,old_sizes,old_missing_apps,archive_rows}=facts;
+    let PresizeFacts {
+        manifest: manifest_rows,
+        old_sizes,
+        old_missing_apps,
+        archive_rows,
+    } = facts;
     let live_set: HashSet<(String, String)> = live.iter().cloned().collect();
     let mut tiny_primary: HashMap<(String, String), u64> = HashMap::new();
     let mut tiny_all: Vec<(String, String, u64)> = Vec::new();
@@ -6139,29 +6737,33 @@ fn run_fastskip_presize_plan_v4_after_facts(
     }
     tiny_all.sort_by(|a, b| (&a.0, &a.1).cmp(&(&b.0, &b.1)));
     tiny_all.dedup_by(|a, b| a.0 == b.0 && a.1 == b.1);
-    let mut tiny_file = match File::create(out_tiny) {
-        Ok(v) => BufWriter::new(v),
-        Err(_) => return 4,
-    };
+    let mut tiny_file = Vec::new();
     for (pkg, entry, size) in &tiny_all {
-        note_io(writeln!(tiny_file, "{}\t{}\t{}", tsv_sanitize(pkg), entry, size));
+        if writeln!(tiny_file, "{}\t{}\t{}", tsv_sanitize(pkg), entry, size).is_err() {
+            return 4;
+        }
     }
-    note_io(tiny_file.flush());
-    drop(tiny_file);
-
-    let tmp_manifest = format!("{}.presize-tmp", out_manifest);
-    let mut mf = match File::create(&tmp_manifest) {
-        Ok(v) => BufWriter::new(v),
-        Err(_) => return 4,
-    };
+    if let Err(e) = publish_file::publish_bytes_guarded(
+        &tiny_file,
+        Path::new(out_tiny),
+        Some(0o600),
+        false,
+        &mut || Ok(()),
+    ) {
+        eprintln!("tiny map: {e}");
+        return 4;
+    }
+    let mut mf = Vec::new();
     let mut scan_rows = 0u64;
     let mut scan_primary = 0u64;
     let mut scan_aux = 0u64;
     for r in manifest_rows {
         let pkg = &r[0];
         let typ = &r[1];
-        let entry = typ.strip_suffix("_exclude_code_cache")
-            .or_else(|| typ.strip_suffix("_exclude_cache")).unwrap_or(typ);
+        let entry = typ
+            .strip_suffix("_exclude_code_cache")
+            .or_else(|| typ.strip_suffix("_exclude_cache"))
+            .unwrap_or(typ);
         let drop_row = tiny_primary.contains_key(&(pkg.clone(), entry.to_owned()));
         if drop_row {
             continue;
@@ -6174,10 +6776,16 @@ fn run_fastskip_presize_plan_v4_after_facts(
             scan_primary += 1;
         }
     }
-    note_io(mf.flush());
-    drop(mf);
-    if fs::rename(&tmp_manifest, out_manifest).is_err() {
-        let _ = fs::remove_file(&tmp_manifest);
+    if COMMAND_IO_FAILED.get()
+        || publish_file::publish_bytes_guarded(
+            &mf,
+            Path::new(out_manifest),
+            Some(0o600),
+            false,
+            &mut || Ok(()),
+        )
+        .is_err()
+    {
         return 4;
     }
     let tiny_primary_rows = tiny_primary.len() as u64;
@@ -6201,12 +6809,12 @@ fn run_fastskip_presize_plan_v4_after_facts(
     }) {
         return 4;
     }
-    println!("{}\tOK\tselected={}\tliveRows={}\tarchiveRows={}\tscanRows={}\tscanPrimaryRows={}\tscanAuxiliaryRows={}\ttinyRows={}\ttinyPrimaryRows={}\ttinyAuxiliaryRows={}\tpresenceElapsedMs={}\tarchiveElapsedMs={}\tplannerElapsedMs={}\ttinyProbeElapsedMs={}\ttotalElapsedMs={}\tschema={}",
-        log_prefix,selected_rows.len(),live.len(),archive_rows,scan_rows,scan_primary,scan_aux,tiny_rows,tiny_primary_rows,tiny_aux_rows,presence_ms,archive_ms,planner_ms,tiny_ms,total_ms,schema);
+    note_io(writeln!(flow.output, "{}\tOK\tselected={}\tliveRows={}\tarchiveRows={}\tscanRows={}\tscanPrimaryRows={}\tscanAuxiliaryRows={}\ttinyRows={}\ttinyPrimaryRows={}\ttinyAuxiliaryRows={}\tpresenceElapsedMs={}\tarchiveElapsedMs={}\tplannerElapsedMs={}\ttinyProbeElapsedMs={}\ttotalElapsedMs={}\tschema={}",
+        log_prefix,selected_rows.len(),live.len(),archive_rows,scan_rows,scan_primary,scan_aux,tiny_rows,tiny_primary_rows,tiny_aux_rows,presence_ms,archive_ms,planner_ms,tiny_ms,total_ms,schema));
     0
 }
 
-fn cmd_local_fastskip_presize_plan_v4(args: &[String]) -> i32 {
+fn cmd_local_fastskip_presize_plan_v4(flow: &mut ScanIo<'_>, args: &[String]) -> i32 {
     if args.len() < 18 {
         return 2;
     }
@@ -6287,29 +6895,32 @@ fn cmd_local_fastskip_presize_plan_v4(args: &[String]) -> i32 {
     drop(archive_file);
     let archive_ms = archive_start.elapsed().as_millis();
 
-    run_fastskip_presize_plan_v4_after_facts(RunFastskipPresizePlanV4AfterFactsArgs {
-        summary,
-        state,
-        blackset,
-        out_exists,
-        out_archives,
-        out_manifest,
-        out_stats,
-        out_diag,
-        out_tiny,
-        backup_mode,
-        blacklist_mode,
-        android_root,
-        user_root,
-        user_de_root,
-        selected_rows: &selected_rows,
-        live: &live,
-        presence_ms,
-        archive_ms,
-        total_start,
-        schema: "speedscan.local_fastskip_presize_plan_v4.v1",
-        log_prefix: "LOCAL_FASTSKIP_PRESIZE_PLAN_V4",
-    })
+    run_fastskip_presize_plan_v4_after_facts(
+        flow,
+        RunFastskipPresizePlanV4AfterFactsArgs {
+            summary,
+            state,
+            blackset,
+            out_exists,
+            out_archives,
+            out_manifest,
+            out_stats,
+            out_diag,
+            out_tiny,
+            backup_mode,
+            blacklist_mode,
+            android_root,
+            user_root,
+            user_de_root,
+            selected_rows: &selected_rows,
+            live: &live,
+            presence_ms,
+            archive_ms,
+            total_start,
+            schema: "speedscan.local_fastskip_presize_plan_v4.v1",
+            log_prefix: "LOCAL_FASTSKIP_PRESIZE_PLAN_V4",
+        },
+    )
 }
 
 struct PresizePlanInputs<'a> {
@@ -6327,30 +6938,86 @@ struct PresizePlanInputs<'a> {
     user_root: &'a str,
     user_de_root: &'a str,
 }
-fn cmd_local_fastskip_presize_plan(args:&[String])->i32 {
-    if args.len()<16{return 2;}
-    let selected=read_tsv_rows_required(&args[2]);
-    run_presize_plan(PresizePlanInputs{summary:&args[3],state:&args[4],exists:&args[5],archives:&args[6],blackset:&args[7],out_manifest:&args[8],out_stats:&args[9],out_diag:&args[10],backup_mode:&args[11],blacklist_mode:&args[12],android_root:&args[13],user_root:&args[14],user_de_root:&args[15]},&selected,None)
+fn cmd_local_fastskip_presize_plan(flow: &mut ScanIo<'_>, args: &[String]) -> i32 {
+    if args.len() < 16 {
+        return 2;
+    }
+    let selected = read_tsv_rows_required(&args[2]);
+    run_presize_plan(
+        flow,
+        PresizePlanInputs {
+            summary: &args[3],
+            state: &args[4],
+            exists: &args[5],
+            archives: &args[6],
+            blackset: &args[7],
+            out_manifest: &args[8],
+            out_stats: &args[9],
+            out_diag: &args[10],
+            backup_mode: &args[11],
+            blacklist_mode: &args[12],
+            android_root: &args[13],
+            user_root: &args[14],
+            user_de_root: &args[15],
+        },
+        &selected,
+        None,
+    )
 }
-fn run_presize_plan(input:PresizePlanInputs<'_>,sel:&[Vec<String>],facts:Option<&mut PresizeFacts>)->i32 {
+fn run_presize_plan(
+    flow: &mut ScanIo<'_>,
+    input: PresizePlanInputs<'_>,
+    sel: &[Vec<String>],
+    facts: Option<&mut PresizeFacts>,
+) -> i32 {
     // Preserve early destination errors, but specialize each writer at compile time.
     // Standalone plans incur no per-row mode dispatch or v4 fact capture checks.
-    let file=match File::create(input.out_manifest){Ok(file)=>file,Err(_)=>return 4};
+    let file = match File::create(input.out_manifest) {
+        Ok(file) => file,
+        Err(_) => return 4,
+    };
     match facts {
-        Some(f)=>{
+        Some(f) => {
             drop(file);
-            let mut rows=std::mem::take(&mut f.manifest);
-            let rc=run_presize_plan_into::<_,true>(input,sel,&mut rows,Some(f));
-            f.manifest=rows;rc
-        },
-        None=>run_presize_plan_into::<_,false>(input,sel,&mut BufWriter::new(file),None),
+            let mut rows = std::mem::take(&mut f.manifest);
+            let rc = run_presize_plan_into::<_, true>(flow, input, sel, &mut rows, Some(f));
+            f.manifest = rows;
+            rc
+        }
+        None => {
+            run_presize_plan_into::<_, false>(flow, input, sel, &mut BufWriter::new(file), None)
+        }
     }
 }
-fn run_presize_plan_into<W:PresizeManifest,const CAPTURE:bool>(input:PresizePlanInputs<'_>,sel:&[Vec<String>],out:&mut W,facts:Option<&mut PresizeFacts>)->i32 {
-    let PresizePlanInputs{summary,state,exists,archives,blackset,out_manifest:_,out_stats,out_diag,backup_mode,blacklist_mode,android_root,user_root,user_de_root}=input;
-    let (mut captured_sizes,mut missing_apps,mut archive_rows)=match facts {
-        Some(f)=>(Some(&mut f.old_sizes),Some(&mut f.old_missing_apps),Some(&mut f.archive_rows)),
-        None=>(None,None,None),
+fn run_presize_plan_into<W: PresizeManifest, const CAPTURE: bool>(
+    flow: &mut ScanIo<'_>,
+    input: PresizePlanInputs<'_>,
+    sel: &[Vec<String>],
+    out: &mut W,
+    facts: Option<&mut PresizeFacts>,
+) -> i32 {
+    let PresizePlanInputs {
+        summary,
+        state,
+        exists,
+        archives,
+        blackset,
+        out_manifest: _,
+        out_stats,
+        out_diag,
+        backup_mode,
+        blacklist_mode,
+        android_root,
+        user_root,
+        user_de_root,
+    } = input;
+    let (mut captured_sizes, mut missing_apps, mut archive_rows) = match facts {
+        Some(f) => (
+            Some(&mut f.old_sizes),
+            Some(&mut f.old_missing_apps),
+            Some(&mut f.archive_rows),
+        ),
+        None => (None, None, None),
     };
     let mut stats = match File::create(out_stats) {
         Ok(v) => BufWriter::new(v),
@@ -6367,9 +7034,17 @@ fn run_presize_plan_into<W:PresizeManifest,const CAPTURE:bool>(input:PresizePlan
     let summary_input_rows = read_tsv_rows_required(summary);
     for r in &summary_input_rows {
         // v4 historically accepts sizes from eight-column legacy summaries too.
-        if CAPTURE {if let Some(sizes)=captured_sizes.as_deref_mut() {
-            if r.len()>=8 {for (i,entry) in ["user","user_de","data","obb","media"].iter().enumerate(){sizes.insert((r[0].clone(),(*entry).into()),r[i+3].clone());}}
-        }
+        if CAPTURE {
+            if let Some(sizes) = captured_sizes.as_deref_mut() {
+                if r.len() >= 8 {
+                    for (i, entry) in ["user", "user_de", "data", "obb", "media"]
+                        .iter()
+                        .enumerate()
+                    {
+                        sizes.insert((r[0].clone(), (*entry).into()), r[i + 3].clone());
+                    }
+                }
+            }
         }
         if r.len() >= 9 {
             let app = r[0].clone();
@@ -6393,16 +7068,23 @@ fn run_presize_plan_into<W:PresizeManifest,const CAPTURE:bool>(input:PresizePlan
             st_match.insert(r[0].clone(), r[4].clone());
         }
     }
-    let mut dexists=PresizePresence::new();
+    let mut dexists = PresizePresence::new();
     let exists_input_rows = read_tsv_rows_required(exists);
     for r in &exists_input_rows {
         if r.len() >= 2 {
-            dexists.entry(r[0].clone()).or_default().insert(r[1].clone());
+            dexists
+                .entry(r[0].clone())
+                .or_default()
+                .insert(r[1].clone());
         }
     }
     let mut arch: HashSet<(&str, &str)> = HashSet::new();
-    let archive_input=read_tsv_rows_required(archives);
-    if CAPTURE {if let Some(count)=archive_rows.as_deref_mut(){*count=archive_input.len();}}
+    let archive_input = read_tsv_rows_required(archives);
+    if CAPTURE {
+        if let Some(count) = archive_rows.as_deref_mut() {
+            *count = archive_input.len();
+        }
+    }
     for r in &archive_input {
         if r.len() >= 2 {
             arch.insert((r[0].as_str(), r[1].as_str()));
@@ -6598,7 +7280,10 @@ fn run_presize_plan_into<W:PresizeManifest,const CAPTURE:bool>(input:PresizePlan
         let entries = presize_enabled_entries(backup_mode, nodata, pkg);
         let mut forced_reason: Option<&'static str> = None;
         for entry in entries.iter() {
-            if !dexists.get(pkg).is_some_and(|existing|existing.contains(*entry)) {
+            if !dexists
+                .get(pkg)
+                .is_some_and(|existing| existing.contains(*entry))
+            {
                 continue;
             }
             let app_key = (app.as_str(), *entry);
@@ -6613,7 +7298,11 @@ fn run_presize_plan_into<W:PresizeManifest,const CAPTURE:bool>(input:PresizePlan
             }
         }
         if let Some(reason) = forced_reason {
-            if CAPTURE&&reason=="old_size_missing" {if let Some(apps)=missing_apps.as_deref_mut(){apps.insert(tsv_sanitize(app));}}
+            if CAPTURE && reason == "old_size_missing" {
+                if let Some(apps) = missing_apps.as_deref_mut() {
+                    apps.insert(tsv_sanitize(app));
+                }
+            }
             note_io(writeln!(
                 diag,
                 "{}\t{}\t{}",
@@ -6643,7 +7332,10 @@ fn run_presize_plan_into<W:PresizeManifest,const CAPTURE:bool>(input:PresizePlan
         }
         candidates += 1;
         for entry in entries.iter() {
-            if !dexists.get(pkg).is_some_and(|existing|existing.contains(*entry)) {
+            if !dexists
+                .get(pkg)
+                .is_some_and(|existing| existing.contains(*entry))
+            {
                 continue;
             }
             let path = path_for_backup_entry(entry, android_root, user_root, user_de_root, pkg);
@@ -6674,43 +7366,108 @@ fn run_presize_plan_into<W:PresizeManifest,const CAPTURE:bool>(input:PresizePlan
     note_io(writeln!(stats, "fullDirsizeRows\t{}", full_dirsize_rows));
     note_io(writeln!(stats, "compareRows\t{}", compare_rows));
     note_io(writeln!(stats, "planMode\t{}", plan_mode));
-    note_io(out.finish());note_io(stats.flush());note_io(diag.flush());
-    println!("LOCAL_FASTSKIP_PRESIZE_PLAN selected={} candidates={} manifestRows={} primaryRows={} auxiliaryRows={} firstFull={} nonSizeMiss={} fullDirsizeRows={} compareRows={} planMode={} schema=speedscan.local_fastskip_presize_plan_v3.v1",sel.len(),candidates,manifest_rows,primary_rows,auxiliary_rows,first_full,non_size_miss,full_dirsize_rows,compare_rows,plan_mode);
+    note_io(out.finish());
+    note_io(stats.flush());
+    note_io(diag.flush());
+    note_io(writeln!(flow.output, "LOCAL_FASTSKIP_PRESIZE_PLAN selected={} candidates={} manifestRows={} primaryRows={} auxiliaryRows={} firstFull={} nonSizeMiss={} fullDirsizeRows={} compareRows={} planMode={} schema=speedscan.local_fastskip_presize_plan_v3.v1",sel.len(),candidates,manifest_rows,primary_rows,auxiliary_rows,first_full,non_size_miss,full_dirsize_rows,compare_rows,plan_mode));
     0
 }
 
-fn cmd_remote_stream_local_read_plan(args:&[String])->i32 {
-    if args.len()<9{return 2;}
-    conservative_read_plan(&args[2],&args[3],&args[4],&args[5],true,|pkg,entry|{
-        Path::new(&path_for_backup_entry(entry,&args[6],&args[7],&args[8],pkg)).is_dir()
-    })
+fn cmd_remote_stream_local_read_plan(args: &[String]) -> i32 {
+    if args.len() < 9 {
+        return 2;
+    }
+    conservative_read_plan(
+        &args[2],
+        &args[3],
+        &args[4],
+        &args[5],
+        true,
+        |pkg, entry| {
+            Path::new(&path_for_backup_entry(
+                entry, &args[6], &args[7], &args[8], pkg,
+            ))
+            .is_dir()
+        },
+    )
 }
 
-fn cmd_remote_stream_local_read_plan_v2(args:&[String])->i32 {
-    if args.len()<7{return 2;}
-    let exists:HashSet<(String,String)>=read_tsv_rows(&args[4]).into_iter().filter(|r|r.len()>=2&&!r[0].is_empty()&&!r[1].is_empty()).map(|r|(r[0].clone(),r[1].clone())).collect();
-    conservative_read_plan(&args[2],&args[3],&args[5],&args[6],false,|pkg,entry|exists.contains(&(pkg.to_owned(),entry.to_owned())))
+fn cmd_remote_stream_local_read_plan_v2(args: &[String]) -> i32 {
+    if args.len() < 7 {
+        return 2;
+    }
+    let exists: HashSet<(String, String)> = read_tsv_rows(&args[4])
+        .into_iter()
+        .filter(|r| r.len() >= 2 && !r[0].is_empty() && !r[1].is_empty())
+        .map(|r| (r[0].clone(), r[1].clone()))
+        .collect();
+    conservative_read_plan(
+        &args[2],
+        &args[3],
+        &args[5],
+        &args[6],
+        false,
+        |pkg, entry| exists.contains(&(pkg.to_owned(), entry.to_owned())),
+    )
 }
 
-fn conservative_read_plan(selected:&str,sizes:&str,output:&str,mode:&str,required:bool,exists:impl Fn(&str,&str)->bool)->i32 {
-    let read=if required{read_tsv_rows_required}else{read_tsv_rows};
-    let selected=read(selected);
-    let file=match File::create(output){Ok(f)=>f,Err(_)=>return 4};
-    let mut out=BufWriter::new(file);
-    let sizes:HashMap<(String,String),String>=read(sizes).into_iter().filter(|r|r.len()>=3).map(|r|((r[0].clone(),r[1].clone()),r[2].clone())).collect();
-    for row in selected.iter().filter(|r|r.len()>=3) {
-        let (app,pkg)=(&row[0],&row[1]);
-        for &entry in presize_enabled_entries(mode,row[2]=="1",pkg) {
-            if !exists(pkg,entry){continue;}
-            let size=sizes.get(&(pkg.clone(),entry.to_owned())).map(String::as_str).unwrap_or("");
-            let reason=if size.is_empty(){"local_size_missing"}else if size.bytes().all(|c|c.is_ascii_digit()){"local_entry_possible"}else{"local_size_uncertain"};
-            note_io(writeln!(out,"{}\t{}\t{}\t{}\t{}",tsv_sanitize(app),tsv_sanitize(pkg),entry,reason,size));
+fn conservative_read_plan(
+    selected: &str,
+    sizes: &str,
+    output: &str,
+    mode: &str,
+    required: bool,
+    exists: impl Fn(&str, &str) -> bool,
+) -> i32 {
+    let read = if required {
+        read_tsv_rows_required
+    } else {
+        read_tsv_rows
+    };
+    let selected = read(selected);
+    let file = match File::create(output) {
+        Ok(f) => f,
+        Err(_) => return 4,
+    };
+    let mut out = BufWriter::new(file);
+    let sizes: HashMap<(String, String), String> = read(sizes)
+        .into_iter()
+        .filter(|r| r.len() >= 3)
+        .map(|r| ((r[0].clone(), r[1].clone()), r[2].clone()))
+        .collect();
+    for row in selected.iter().filter(|r| r.len() >= 3) {
+        let (app, pkg) = (&row[0], &row[1]);
+        for &entry in presize_enabled_entries(mode, row[2] == "1", pkg) {
+            if !exists(pkg, entry) {
+                continue;
+            }
+            let size = sizes
+                .get(&(pkg.clone(), entry.to_owned()))
+                .map(String::as_str)
+                .unwrap_or("");
+            let reason = if size.is_empty() {
+                "local_size_missing"
+            } else if size.bytes().all(|c| c.is_ascii_digit()) {
+                "local_entry_possible"
+            } else {
+                "local_size_uncertain"
+            };
+            note_io(writeln!(
+                out,
+                "{}\t{}\t{}\t{}\t{}",
+                tsv_sanitize(app),
+                tsv_sanitize(pkg),
+                entry,
+                reason,
+                size
+            ));
         }
     }
-    note_io(out.flush());0
+    note_io(out.flush());
+    0
 }
 
-fn cmd_remote_stream_local_read_final_plan(args: &[String]) -> i32 {
+fn cmd_remote_stream_local_read_final_plan(flow: &mut ScanIo<'_>, args: &[String]) -> i32 {
     if args.len() < 10 {
         return 2;
     }
@@ -6811,11 +7568,13 @@ fn cmd_remote_stream_local_read_final_plan(args: &[String]) -> i32 {
                 "size_mismatch"
             };
             actual_entries = actual_entries.wrapping_add(1);
-            // Only the last actual local-read entry matters to tools.sh release arming.
+            // Only the last actual local-read entry matters to release arming.
             // Emitting one row per app avoids rebuilding a 200+ row shell cache.
             final_row = Some((entry.to_string(), reason.to_string(), cur, old));
         };
-        for entry in ["data","obb","media","user","user_de"] {consider(entry);}
+        for entry in ["data", "obb", "media", "user", "user_de"] {
+            consider(entry);
+        }
         if let Some((entry, reason, cur, old)) = final_row {
             note_io(writeln!(
                 out,
@@ -6843,8 +7602,9 @@ fn cmd_remote_stream_local_read_final_plan(args: &[String]) -> i32 {
         local_size_uncertain,
         size_mismatch
     ));
-    note_io(out.flush());note_io(stats.flush());
-    println!("REMOTE_STREAM_LOCAL_READ_FINAL_PLAN selected={} actualEntries={} finalApps={} skippedUnchanged={} skippedSmall={} payloadMissing={} remoteSizeMissing={} localSizeUncertain={} sizeMismatch={} schema=speedscan.remote_stream_local_read_final_plan.v1",sel.len(),actual_entries,final_apps,skipped_unchanged,0,payload_missing,remote_size_missing,local_size_uncertain,size_mismatch);
+    note_io(out.flush());
+    note_io(stats.flush());
+    note_io(writeln!(flow.output, "REMOTE_STREAM_LOCAL_READ_FINAL_PLAN selected={} actualEntries={} finalApps={} skippedUnchanged={} skippedSmall={} payloadMissing={} remoteSizeMissing={} localSizeUncertain={} sizeMismatch={} schema=speedscan.remote_stream_local_read_final_plan.v1",sel.len(),actual_entries,final_apps,skipped_unchanged,0,payload_missing,remote_size_missing,local_size_uncertain,size_mismatch));
     0
 }
 
@@ -6904,7 +7664,7 @@ fn stream_archive_tail(rb: &str, comp: &str) -> String {
 }
 
 fn stream_rel_matches(rel: &str, rb: &str, tail: &str) -> bool {
-    rel == rb || rel == tail || rel.ends_with(tail)
+    rel == rb || rel == tail || rel.strip_suffix(tail).is_some_and(|s| s.ends_with('/'))
 }
 
 fn stream_kv(line: &str, key: &str) -> String {
@@ -6957,7 +7717,7 @@ fn read_stream_child_perf(perf: &str) -> (String, String) {
     while let Some(line) = next_c_line_lossy(&mut br, &mut buf) {
         let cols: Vec<&str> = line.split('\t').collect();
         if cols.len() >= 7 && cols[0] == "child" {
-            // tools.sh writes: child<TAB>cmd<TAB>tag<TAB>startMs<TAB>endMs<TAB>elapsedMs<TAB>rc
+            // Timeline fields: child<TAB>cmd<TAB>tag<TAB>startMs<TAB>endMs<TAB>elapsedMs<TAB>rc
             // accidentally read column 4 (endMs), producing epoch-like tarWallMs/zstdWallMs.
             // Use column 5, the actual elapsed wall time, while preserving the existing output schema.
             if cols[1] == "tar" {
@@ -7124,6 +7884,9 @@ fn emit_stream_entry_perf(
 }
 
 fn cmd_stream_entry_perf_stage(args: &[String]) -> i32 {
+    stream_perf_into(args, &mut io::stdout().lock())
+}
+fn stream_perf_into(args: &[String], output: &mut dyn Write) -> i32 {
     if args.len() < 13 {
         return 2;
     }
@@ -7135,7 +7898,7 @@ fn cmd_stream_entry_perf_stage(args: &[String]) -> i32 {
     if entry.is_empty() {
         entry = stream_default_entry(&args[5]);
     }
-    let ctx = StreamPerfContext {
+    let mut ctx = StreamPerfContext {
         rb: args[5].clone(),
         comp: args[6].clone(),
         rc: args[7].clone(),
@@ -7160,10 +7923,32 @@ fn cmd_stream_entry_perf_stage(args: &[String]) -> i32 {
             }
         };
         note_io(writeln!(out, "{}", stream_context_row(&ctx)));
-        println!("STREAM_ENTRY_PERF_PENDING app={} package={} entry={} archiveRel={} reason=defer_until_webdav_daemon_flush resolver=rust",
+        let _=writeln!(output,"STREAM_ENTRY_PERF_PENDING app={} package={} entry={} archiveRel={} reason=defer_until_webdav_daemon_flush resolver=rust",
             stream_log_kv(&ctx.label), stream_log_kv(&ctx.pkg), stream_log_kv(&ctx.entry), stream_log_kv(&ctx.rb));
     } else {
-        println!("STREAM_ENTRY_PERF app={} package={} entry={} sourcePath={} originBytes={} sentBytes=0 compressionRatio=na bodyMs=na postBodyMs=na postBodySemantics=not_webdav remoteSuccess=not_applicable responseConfirmed=not_applicable successRule=not_applicable tarWallMs={} zstdWallMs={} wireKiBps=0 http=0 dexTag=na dexRc=na pipelineRc={} comp={} archiveRel={} overlap=1 resolved=non_webdav resolver=rust",
+        let (mut sent, mut rate, mut resolved, mut tail) = (
+            "0".to_string(),
+            "0".to_string(),
+            "non_webdav",
+            String::new(),
+        );
+        if remote_type == "smb" && args.len() == 19 {
+            if let Some(item) = ctx.rb.strip_prefix("Media/") {
+                ctx.pkg = "none".into();
+                ctx.label = "Media".into();
+                ctx.entry = item.into();
+            }
+            let elapsed = args[18].parse::<u64>().unwrap_or(0);
+            let bytes = stream_completion_bytes(&args[14]).ok();
+            sent = bytes.map_or_else(|| "na".into(), |v| v.to_string());
+            rate = bytes.filter(|_| elapsed > 0).map_or_else(
+                || "na".into(),
+                |n| format!("{:.0}", n as f64 * 1000. / 1024. / elapsed as f64),
+            );
+            resolved = "smb-receipt";
+            tail = format!(" elapsedMs={elapsed} scope=payload-over-pipeline-including-publish");
+        }
+        let _=writeln!(output,"STREAM_ENTRY_PERF app={} package={} entry={} sourcePath={} originBytes={} sentBytes={sent} compressionRatio=na bodyMs=na postBodyMs=na postBodySemantics=not_webdav remoteSuccess=not_applicable responseConfirmed=not_applicable successRule=not_applicable tarWallMs={} zstdWallMs={} wireKiBps={rate} http=0 dexTag=na dexRc=na pipelineRc={} comp={} archiveRel={} overlap=1 resolved={resolved} resolver=rust{tail}",
             stream_log_kv(&ctx.label), stream_log_kv(&ctx.pkg), stream_log_kv(&ctx.entry), stream_log_kv(&ctx.source_path),
             ctx.origin, ctx.tar_ms, ctx.zstd_ms, ctx.rc, stream_log_kv(&ctx.comp), stream_log_kv(&ctx.rb));
     }
@@ -7177,7 +7962,9 @@ fn stream_display_bytes(n: u64) -> String {
 // This adapter intentionally accepts only the WebDAV completion receipt, not
 // other SBRESULT schemas. Return bytes as a fact, not text to parse again later.
 fn stream_completion_bytes(bytes: &str) -> Result<u64, String> {
-    if bytes.is_empty() || !bytes.bytes().all(|b| b.is_ascii_digit()) { return Err("receipt bytes".into()); }
+    if bytes.is_empty() || !bytes.bytes().all(|b| b.is_ascii_digit()) {
+        return Err("receipt bytes".into());
+    }
     bytes.parse::<u64>().map_err(|_| "receipt bytes".into())
 }
 
@@ -7185,10 +7972,17 @@ fn stream_completion_bytes(bytes: &str) -> Result<u64, String> {
 fn stream_receipt_bytes(receipt: &str, expected: &str) -> Result<u64, String> {
     let mut rows = receipt.lines();
     let row = rows.next().ok_or("receipt row count")?;
-    if rows.next().is_some() { return Err("receipt row count".into()); }
+    if rows.next().is_some() {
+        return Err("receipt row count".into());
+    }
     let f: Vec<_> = row.split('\t').collect();
-    if f.len() != 7 || f[..4] != ["SBRESULT", "1", "webdav-stream", "ok"] || f[6] != expected
-        || f[4].len() != 3 || !f[4].bytes().all(|b| b.is_ascii_digit()) || !f[4].starts_with('2') {
+    if f.len() != 7
+        || f[..4] != ["SBRESULT", "1", "webdav-stream", "ok"]
+        || f[6] != expected
+        || f[4].len() != 3
+        || !f[4].bytes().all(|b| b.is_ascii_digit())
+        || !f[4].starts_with('2')
+    {
         return Err("receipt identity/status".into());
     }
     stream_completion_bytes(f[5])
@@ -7202,8 +7996,87 @@ fn cmd_stream_entry_finish_facts(args: &[String]) -> i32 {
     cmd_stream_entry_finish_impl(args, true)
 }
 
+fn confirmed_stream_path(
+    protocol: &str,
+    root: &str,
+    base: &str,
+    comp: &str,
+    receipt: &str,
+) -> bool {
+    if base.contains(['\t', '\r', '\n', '\0'])
+        || base.split('/').any(|p| matches!(p, "" | "." | ".."))
+    {
+        return false;
+    }
+    let suffix = match comp.to_ascii_lowercase().as_str() {
+        "tar" => ".tar",
+        "zstd" => ".tar.zst",
+        _ => return false,
+    };
+    match protocol {
+        "webdav" => !root.is_empty() && receipt == format!("{root}/{base}{suffix}"),
+        "smb" => receipt == format!("{base}{suffix}"),
+        _ => false,
+    }
+}
+#[test]
+fn confirmed_receipt_scope() {
+    assert!(confirmed_stream_path(
+        "webdav",
+        "backup",
+        "A/user",
+        "Zstd",
+        "backup/A/user.tar.zst"
+    ));
+    assert!(confirmed_stream_path(
+        "smb",
+        "backup",
+        "A/user",
+        "tar",
+        "A/user.tar"
+    ));
+    assert!(!confirmed_stream_path(
+        "smb",
+        "backup",
+        "A/user",
+        "tar",
+        "B/user.tar"
+    ));
+    assert!(!confirmed_stream_path(
+        "webdav",
+        "backup",
+        "A/user",
+        "zstd",
+        "A/user.tar.zst"
+    ));
+    assert!(!confirmed_stream_path(
+        "smb",
+        "backup",
+        "../user",
+        "tar",
+        "../user.tar"
+    ));
+}
 fn cmd_stream_entry_finish_impl(args: &[String], facts: bool) -> i32 {
-    if args.len() != 17 || args[4] != "webdav" || args[7] != "0" { return 2; }
+    stream_finish_into(args, facts, &mut io::stdout().lock())
+}
+fn stream_finish_into(args: &[String], facts: bool, output: &mut dyn Write) -> i32 {
+    if facts && args.len() == 19 {
+        if args[7] != "0" {
+            return stream_perf_into(args, output);
+        }
+        if !confirmed_stream_path(&args[4], &args[17], &args[5], &args[6], &args[15]) {
+            eprintln!("STREAM_FINISH_RECEIPT_MISMATCH");
+            return 65;
+        }
+    } else if facts
+        || args.len() != 17
+        || args[5].chars().any(char::is_control)
+        || args[4] != "webdav"
+        || args[7] != "0"
+    {
+        return 2;
+    }
     let result = (|| -> Result<(Option<u64>, u64, String), String> {
         // Only the legacy boundary reads a receipt. The facts boundary receives
         // publication authority from the parent and validates its decimal IPC.
@@ -7213,15 +8086,15 @@ fn cmd_stream_entry_finish_impl(args: &[String], facts: bool) -> i32 {
             let receipt = fs::read_to_string(&args[14]).map_err(|e| e.to_string())?;
             stream_receipt_bytes(&receipt, &args[15])?
         };
-        let input = if args[6].eq_ignore_ascii_case("tar") { Some(stored) } else {
-            fs::read_to_string(&args[13]).ok().and_then(|raw| raw.lines().filter_map(|line| {
-                let before = line.split_once(" B =>")?.0;
-                let n = before.rsplit_once('(')?.1.trim();
-                if n.is_empty() || !n.bytes().all(|b| b.is_ascii_digit()) { return None; }
-                n.parse::<u64>().ok()
-            }).last())
+        let input = if args[6].eq_ignore_ascii_case("tar") {
+            Some(stored)
+        } else {
+            archive_receipts::input_size(&args[13], args[4] == "smb")
         };
-        let rate = input.and_then(|n| payload_stats::metrics(n as u128, stored as u128).ok()).map(|v| v.0).unwrap_or("-".into());
+        let rate = input
+            .and_then(|n| payload_stats::metrics(n as u128, stored as u128).ok())
+            .map(|v| v.0)
+            .unwrap_or("-".into());
         // This file is owned by the serial parent archive loop.
         let manifest = match fs::read_to_string(&args[16]) {
             Ok(v) => v,
@@ -7229,23 +8102,39 @@ fn cmd_stream_entry_finish_impl(args: &[String], facts: bool) -> i32 {
             Err(e) => return Err(e.to_string()),
         };
         if !manifest.lines().any(|l| l == args[5]) {
-            let mut f = OpenOptions::new().create(true).append(true).open(&args[16]).map_err(|e| e.to_string())?;
+            let mut f = OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(&args[16])
+                .map_err(|e| e.to_string())?;
             // Assemble the record before append: do not split path and newline into separate writes.
-            f.write_all(format!("{}\n", args[5]).as_bytes()).map_err(|e| e.to_string())?;
+            f.write_all(format!("{}\n", args[5]).as_bytes())
+                .map_err(|e| e.to_string())?;
         }
         Ok((input, stored, rate))
     })();
     match result {
         Ok((input, stored, rate)) => {
             // Telemetry failure must not discard a validated upload receipt.
-            let telemetry = cmd_stream_entry_perf_stage(args);
-            println!("STREAM_FINISH_RESULT\t{}\t{}\t{}\t{}\t{}",
-                input.map(|v| v.to_string()).unwrap_or("-".into()), stored, rate,
-                input.map(stream_display_bytes).unwrap_or("-".into()), stream_display_bytes(stored));
-            if telemetry != 0 { eprintln!("STREAM_FINISH_TELEMETRY_FAILED rc={}", telemetry); }
+            let telemetry = stream_perf_into(args, output);
+            let _ = writeln!(
+                output,
+                "STREAM_FINISH_RESULT\t{}\t{}\t{}\t{}\t{}",
+                input.map(|v| v.to_string()).unwrap_or("-".into()),
+                stored,
+                rate,
+                input.map(stream_display_bytes).unwrap_or("-".into()),
+                stream_display_bytes(stored)
+            );
+            if telemetry != 0 {
+                eprintln!("STREAM_FINISH_TELEMETRY_FAILED rc={}", telemetry);
+            }
             0
         }
-        Err(e) => { eprintln!("STREAM_FINISH_ERROR {}", e); 1 }
+        Err(e) => {
+            eprintln!("STREAM_FINISH_ERROR {}", e);
+            1
+        }
     }
 }
 
@@ -7254,25 +8143,51 @@ mod stream_completion_tests {
     use super::*;
     #[test]
     fn legacy_receipt_and_facts_adapters_agree() {
-        let row = |bytes: &str| format!("SBRESULT\t1\twebdav-stream\tok\t201\t{bytes}\tapp/data.tar\n");
+        let row =
+            |bytes: &str| format!("SBRESULT\t1\twebdav-stream\tok\t201\t{bytes}\tapp/data.tar\n");
         for bytes in ["0", "0001", "42", "18446744073709551615"] {
-            assert_eq!(stream_receipt_bytes(&row(bytes), "app/data.tar"), stream_completion_bytes(bytes));
+            assert_eq!(
+                stream_receipt_bytes(&row(bytes), "app/data.tar"),
+                stream_completion_bytes(bytes)
+            );
         }
         for bytes in ["+1", "18446744073709551616"] {
-            assert_eq!(stream_receipt_bytes(&row(bytes), "app/data.tar").unwrap_err(), "receipt bytes");
+            assert_eq!(
+                stream_receipt_bytes(&row(bytes), "app/data.tar").unwrap_err(),
+                "receipt bytes"
+            );
         }
-        assert_eq!(stream_receipt_bytes(&row("1"), "other").unwrap_err(), "receipt identity/status");
+        assert_eq!(
+            stream_receipt_bytes(&row("1"), "other").unwrap_err(),
+            "receipt identity/status"
+        );
         assert!(stream_receipt_bytes(&row("1").replace("201", "300"), "app/data.tar").is_err());
         assert!(stream_receipt_bytes(&(row("1") + "\n"), "app/data.tar").is_err());
-        assert_eq!(stream_receipt_bytes(&row("42").replace('\n', "\r\n"), "app/data.tar").unwrap(), 42);
+        assert_eq!(
+            stream_receipt_bytes(&row("42").replace('\n', "\r\n"), "app/data.tar").unwrap(),
+            42
+        );
     }
 
     #[test]
     fn normalized_completion_decimal_contract() {
         for bytes in ["0", "0001", "18446744073709551615"] {
-            assert_eq!(stream_completion_bytes(bytes).unwrap(), bytes.parse::<u64>().unwrap());
+            assert_eq!(
+                stream_completion_bytes(bytes).unwrap(),
+                bytes.parse::<u64>().unwrap()
+            );
         }
-        for bytes in ["", "-", "+1", "-1", " 1", "１", "18446744073709551616", "1\t2", "1\r\n"] {
+        for bytes in [
+            "",
+            "-",
+            "+1",
+            "-1",
+            " 1",
+            "１",
+            "18446744073709551616",
+            "1\t2",
+            "1\r\n",
+        ] {
             assert_eq!(stream_completion_bytes(bytes).unwrap_err(), "receipt bytes");
         }
         assert_eq!(stream_display_bytes(0), "0.00 B");
@@ -7304,13 +8219,13 @@ fn cmd_stream_entry_perf_finalize(args: &[String]) -> i32 {
     0
 }
 
-fn load_line_set(path_s: &str) -> HashSet<String> {
+fn load_line_set(path_s: &str) -> io::Result<HashSet<String>> {
     let mut out = HashSet::new();
     if path_s.is_empty() || path_s == "-" {
-        return out;
+        return Ok(out);
     }
-    if let Ok(lines) = read_lines(Path::new(path_s)) {
-        for mut line in lines {
+    {
+        for mut line in read_lines(Path::new(path_s))? {
             while line.ends_with('\r') {
                 line.pop();
             }
@@ -7320,7 +8235,7 @@ fn load_line_set(path_s: &str) -> HashSet<String> {
             }
         }
     }
-    out
+    Ok(out)
 }
 
 fn appdetails_is_payload_tail(name: &str) -> bool {
@@ -8350,6 +9265,74 @@ fn appdetails_health_key_label(line: &str) -> (String, String) {
     (key, label)
 }
 
+struct AppHealth {
+    pkg: String,
+    ver: String,
+    state_count: usize,
+    legacy_count: usize,
+    ssaid_count: usize,
+    schema_ok: bool,
+    items_ok: bool,
+    nullable_ok: bool,
+    issue: String,
+    hint: String,
+}
+fn describe_health(body: &str) -> AppHealth {
+    let values = json_top_object_values(body);
+    let pkg = health_first_pkg(&values);
+    let ver = health_first_apk_version(&values);
+    let states = health_state_objects(&values);
+    let state_count = states.len();
+    let legacy_count = health_legacy_count(&values);
+    let ssaid_count = states
+        .iter()
+        .filter(|st| json_direct_has_nonnull(st, "ssaid"))
+        .count();
+    let schema_ok = health_appstate_schema_ok(&states);
+    let items_ok = health_appstate_items_ok(&states);
+    let nullable_ok = health_nullable_appstate_ok(&states);
+    let mut issue = String::new();
+    let mut hint = String::new();
+    if pkg.is_empty() {
+        issue.push_str(" 缺PackageName");
+    }
+    if ver.is_empty() {
+        issue.push_str(" 缺apk_version");
+    }
+    if state_count > 0 {
+        if !schema_ok {
+            issue.push_str(" app_state schema/型態異常");
+        }
+        if !items_ok {
+            issue.push_str(" app_state項目型態異常");
+        }
+        if !nullable_ok {
+            issue.push_str(" app_state缺nullable標準欄位");
+        }
+    } else if legacy_count > 0 {
+        hint.push_str(" 舊版AppState格式（恢復時單次轉schema2）");
+    } else if !issue.is_empty() {
+        issue.push_str(" 缺app_state");
+    } else {
+        hint.push_str(" 精簡app_details未記錄AppState（非阻斷；重備後可補全權限狀態）");
+    }
+    if state_count > 0 && ssaid_count == 0 {
+        hint.push_str(" SSAID無備份值");
+    }
+    AppHealth {
+        pkg,
+        ver,
+        state_count,
+        legacy_count,
+        ssaid_count,
+        schema_ok,
+        items_ok,
+        nullable_ok,
+        issue,
+        hint,
+    }
+}
+
 fn cmd_appdetails_health_batch(args: &[String]) -> i32 {
     if args.len() < 5 {
         return 2;
@@ -8391,7 +9374,10 @@ fn cmd_appdetails_health_batch(args: &[String]) -> i32 {
     let mut hint_rows = 0u64;
     let mut issue_rows = 0u64;
     let mut summary_rows = 0u64;
-    for line in read_lines(list).unwrap_or_default() {
+    let Ok(lines) = read_lines(list) else {
+        return 4;
+    };
+    for line in lines {
         let raw = line.trim_end_matches('\r');
         if raw.trim().is_empty() {
             continue;
@@ -8431,7 +9417,11 @@ fn cmd_appdetails_health_batch(args: &[String]) -> i32 {
                 invalid = invalid.wrapping_add(1);
                 if !remote_mode {
                     issue_rows = issue_rows.wrapping_add(1);
-                    note_io(writeln!(issues, "{}: json 格式損壞 (無法解析)", tsv_sanitize(&label)));
+                    note_io(writeln!(
+                        issues,
+                        "{}: json 格式損壞 (無法解析)",
+                        tsv_sanitize(&label)
+                    ));
                 }
                 note_io(writeln!(
                     drops,
@@ -8453,7 +9443,11 @@ fn cmd_appdetails_health_batch(args: &[String]) -> i32 {
             invalid = invalid.wrapping_add(1);
             if !remote_mode {
                 issue_rows = issue_rows.wrapping_add(1);
-                note_io(writeln!(issues, "{}: json 格式損壞 (無法解析)", tsv_sanitize(&label)));
+                note_io(writeln!(
+                    issues,
+                    "{}: json 格式損壞 (無法解析)",
+                    tsv_sanitize(&label)
+                ));
             }
             note_io(writeln!(
                 drops,
@@ -8469,47 +9463,18 @@ fn cmd_appdetails_health_batch(args: &[String]) -> i32 {
             summary_rows = summary_rows.wrapping_add(1);
             continue;
         }
-        let values = json_top_object_values(&body);
-        let pkg = health_first_pkg(&values);
-        let ver = health_first_apk_version(&values);
-        let states = health_state_objects(&values);
-        let state_count = states.len();
-        let legacy_count = health_legacy_count(&values);
-        let ssaid_count = states
-            .iter()
-            .filter(|st| json_direct_has_nonnull(st, "ssaid"))
-            .count();
-        let schema_ok = health_appstate_schema_ok(&states);
-        let items_ok = health_appstate_items_ok(&states);
-        let nullable_ok = health_nullable_appstate_ok(&states);
-        let mut issue = String::new();
-        let mut hint = String::new();
-        if pkg.is_empty() {
-            issue.push_str(" 缺PackageName");
-        }
-        if ver.is_empty() {
-            issue.push_str(" 缺apk_version");
-        }
-        if state_count > 0 {
-            if !schema_ok {
-                issue.push_str(" app_state schema/型態異常");
-            }
-            if !items_ok {
-                issue.push_str(" app_state項目型態異常");
-            }
-            if !nullable_ok {
-                issue.push_str(" app_state缺nullable標準欄位");
-            }
-        } else if legacy_count > 0 {
-            hint.push_str(" 舊版AppState格式（恢復時單次轉schema2）");
-        } else if !issue.is_empty() {
-            issue.push_str(" 缺app_state");
-        } else {
-            hint.push_str(" 精簡app_details未記錄AppState（非阻斷；重備後可補全權限狀態）");
-        }
-        if state_count > 0 && ssaid_count == 0 {
-            hint.push_str(" SSAID無備份值");
-        }
+        let AppHealth {
+            pkg,
+            ver,
+            state_count,
+            legacy_count,
+            ssaid_count,
+            schema_ok,
+            items_ok,
+            nullable_ok,
+            issue,
+            hint,
+        } = describe_health(&body);
         if !issue.is_empty() {
             issue_rows = issue_rows.wrapping_add(1);
             note_io(writeln!(issues, "{}:{}", tsv_sanitize(&label), issue));
@@ -8543,7 +9508,10 @@ fn cmd_appdetails_health_batch(args: &[String]) -> i32 {
         note_io(writeln!(st, "hints	{}", hint_rows));
         note_io(writeln!(st, "rows	{}", summary_rows));
         note_io(writeln!(st, "elapsedMs	{}", start.elapsed().as_millis()));
-        note_io(writeln!(st, "schema	speedbackup.appdetails_health_batch.v1"));
+        note_io(writeln!(
+            st,
+            "schema	speedbackup.appdetails_health_batch.v1"
+        ));
     }
     println!("APPDETAILS_HEALTH_BATCH	OK	total={}	ok={}	invalid={}	missing={}	issues={}	hints={}	rows={}	outPrefix={}	elapsedMs={}	schema=speedbackup.appdetails_health_batch.v1",
         total, ok, invalid, missing, issue_rows, hint_rows, summary_rows, tsv_sanitize(out_prefix), start.elapsed().as_millis());
@@ -8661,10 +9629,13 @@ fn appdetails_meta_key(raw: &str) -> Vec<u16> {
             out.extend(ch.encode_utf16(&mut [0; 2]).iter().copied());
             continue;
         }
-        match chars.next().unwrap() {
+        match match chars.next() {
+            Some(ch) => ch,
+            None => break,
+        } {
             'u' => {
                 let hex: String = chars.by_ref().take(4).collect();
-                out.push(u16::from_str_radix(&hex, 16).unwrap());
+                out.push(u16::from_str_radix(&hex, 16).unwrap_or(0xfffd));
             }
             'b' => out.push(8),
             'f' => out.push(12),
@@ -8704,19 +9675,31 @@ fn appdetails_required_meta_ok(body: &str) -> bool {
 }
 
 fn appdetails_baseline(path: Option<&String>) -> HashMap<String, String> {
-    let Some(path) = path else { return HashMap::new(); };
+    let Some(path) = path else {
+        return HashMap::new();
+    };
     let lines = match read_lines(Path::new(path)) {
         Ok(lines) => lines,
         Err(e) if e.kind() == io::ErrorKind::NotFound => return HashMap::new(),
-        Err(e) => { note_io::<()>(Err(e)); return HashMap::new(); }
+        Err(e) => {
+            note_io::<()>(Err(e));
+            return HashMap::new();
+        }
     };
-    lines.iter().filter_map(|line| {
-        let r: Vec<&str> = line.split('\t').collect();
-        (r.len() == 2 && r[1].len() == 64).then(|| (r[0].to_owned(), r[1].to_owned()))
-    }).collect()
+    lines
+        .iter()
+        .filter_map(|line| {
+            let r: Vec<&str> = line.split('\t').collect();
+            (r.len() == 2 && r[1].len() == 64).then(|| (r[0].to_owned(), r[1].to_owned()))
+        })
+        .collect()
 }
 
 fn cmd_appdetails_seed_index(args: &[String]) -> i32 {
+    appdetails_seed_index_report(args, &mut io::stdout().lock())
+}
+
+fn appdetails_seed_index_report(args: &[String], report: &mut dyn Write) -> i32 {
     if args.len() < 5 {
         return 2;
     }
@@ -8727,9 +9710,8 @@ fn cmd_appdetails_seed_index(args: &[String]) -> i32 {
     if !root.is_dir() {
         return 3;
     }
-    let mut baseline = match File::create(format!("{}.baseline.tsv", out_prefix)) {
-        Ok(f) => BufWriter::new(f), Err(_) => return 4,
-    };
+    let baseline_path = format!("{out_prefix}.baseline.tsv");
+    let mut baseline = Vec::new();
     let diag_file = format!("{}.diag", out_prefix);
     let stats_file = format!("{}.stats", out_prefix);
     let mut dirs: Vec<(String, PathBuf)> = Vec::new();
@@ -8745,16 +9727,18 @@ fn cmd_appdetails_seed_index(args: &[String]) -> i32 {
             };
             let jf = dir.join("app_details.json");
             if jf.is_file() {
+                if app.chars().any(char::is_control)
+                    || dir.file_name().and_then(|s| s.to_str()).is_none()
+                {
+                    eprintln!("invalid manifest directory name");
+                    return 4;
+                }
                 dirs.push((app, jf));
             }
         }
     }
     dirs.sort_by(|a, b| a.0.cmp(&b.0));
-    let seed_file = match File::create(seed_out) {
-        Ok(v) => v,
-        Err(_) => return 4,
-    };
-    let mut seed = BufWriter::new(seed_file);
+    let mut seed = Vec::new();
     let mut diag = match File::create(&diag_file) {
         Ok(v) => BufWriter::new(v),
         Err(_) => return 4,
@@ -8778,9 +9762,15 @@ fn cmd_appdetails_seed_index(args: &[String]) -> i32 {
                 return 3;
             }
         };
-        let sha = match sha256_file_hex(jf) { Ok(s) => s, Err(_) => return 4 };
+        let sha = match sha256_reader_hex(body.as_bytes()) {
+            Ok(s) => s,
+            Err(_) => return 4,
+        };
         if writeln!(baseline, "{}\t{}", tsv_sanitize(app), sha).is_err()
-            || writeln!(seed, "{}", app).is_err() { return 4; }
+            || writeln!(seed, "{}", app).is_err()
+        {
+            return 4;
+        }
         if appdetails_required_meta_ok(&body) {
             ok = ok.wrapping_add(1);
         } else {
@@ -8794,7 +9784,19 @@ fn cmd_appdetails_seed_index(args: &[String]) -> i32 {
             // Keep invalid metadata for diagnosis or explicit repair.
         }
     }
-    if seed.flush().is_err() || diag.flush().is_err() || baseline.flush().is_err() {
+    if diag.flush().is_err()
+        || COMMAND_IO_FAILED.get()
+        || publish_file::publish_bytes_guarded(
+            &baseline,
+            Path::new(&baseline_path),
+            Some(0o600),
+            false,
+            &mut || Ok(()),
+        )
+        .is_err()
+        || publish_file::publish_bytes_guarded(&seed, seed_out, Some(0o600), false, &mut || Ok(()))
+            .is_err()
+    {
         return 4;
     }
     let elapsed = start.elapsed().as_millis();
@@ -8806,14 +9808,18 @@ fn cmd_appdetails_seed_index(args: &[String]) -> i32 {
         ));
     }
     if total == 0 {
-        println!("APPDETAILS_SEED_INDEX\tEMPTY\ttotal={}\tok=0\tbad={}\telapsedMs={}\tschema=speedbackup.appdetails_seed_index.v1", total, bad, elapsed);
+        if writeln!(report, "APPDETAILS_SEED_INDEX\tEMPTY\ttotal={}\tok=0\tbad={}\telapsedMs={}\tschema=speedbackup.appdetails_seed_index.v1", total, bad, elapsed).is_err() { return 4; }
         return 5;
     }
-    println!("APPDETAILS_SEED_INDEX\tOK\ttotal={}\tok={}\tbad={}\telapsedMs={}\tschema=speedbackup.appdetails_seed_index.v1", total, ok, bad, elapsed);
+    if writeln!(report, "APPDETAILS_SEED_INDEX\tOK\ttotal={}\tok={}\tbad={}\telapsedMs={}\tschema=speedbackup.appdetails_seed_index.v1", total, ok, bad, elapsed).is_err() { return 4; }
     0
 }
 
 fn cmd_appdetails_bundle_manifest(args: &[String]) -> i32 {
+    appdetails_bundle_manifest_report(args, &mut io::stdout().lock())
+}
+
+fn appdetails_bundle_manifest_report(args: &[String], report: &mut dyn Write) -> i32 {
     if args.len() < 4 {
         return 2;
     }
@@ -8829,21 +9835,50 @@ fn cmd_appdetails_bundle_manifest(args: &[String]) -> i32 {
     let diag_file = format!("{}.diag", out_prefix);
     let stats_file = format!("{}.stats", out_prefix);
     let ok_file = format!("{}.ok", out_prefix);
+    let mut expected = BTreeMap::<String, String>::new();
+    if let Some(file) = args.get(6).filter(|s| !s.is_empty()) {
+        let Ok(input) = workflow::read_regular(Path::new(file)) else {
+            return 4;
+        };
+        for row in std::io::BufRead::lines(std::io::BufReader::new(input)) {
+            let Ok(row) = row else { return 4 };
+            let (app, pkg) = row.split_once('\t').unwrap_or((&row, ""));
+            if app.is_empty() || pkg.contains('\t') {
+                return 4;
+            }
+            let entry = expected.entry(app.to_owned()).or_default();
+            if !pkg.is_empty() {
+                if !entry.is_empty() && entry != pkg {
+                    return 4;
+                }
+                *entry = pkg.to_owned();
+            }
+        }
+    }
     let mut dirs: Vec<(String, PathBuf)> = Vec::new();
-    if let Some(rd) = note_io(fs::read_dir(root)) {
-        for e in rd.filter_map(note_io) {
-            let dir = e.path();
-            if !dir.is_dir() {
-                continue;
-            }
-            let app = match dir.file_name() {
-                Some(v) => v.to_string_lossy().into_owned(),
-                None => continue,
-            };
-            let jf = dir.join("app_details.json");
-            if jf.is_file() {
-                dirs.push((app, jf));
-            }
+    let Ok(rd) = fs::read_dir(root) else { return 3 };
+    for item in rd {
+        let Ok(entry) = item else { return 3 };
+        let Ok(kind) = entry.file_type() else {
+            return 3;
+        };
+        if kind.is_symlink() {
+            return 3;
+        }
+        if !kind.is_dir() {
+            continue;
+        }
+        let Ok(app) = entry.file_name().into_string() else {
+            return 3;
+        };
+        if app.contains(['\t', '\n', '\r']) {
+            return 3;
+        }
+        let jf = entry.path().join("app_details.json");
+        match fs::symlink_metadata(&jf) {
+            Ok(meta) if meta.is_file() => dirs.push((app, jf)),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+            _ => return 3,
         }
     }
     dirs.sort_by(|a, b| a.0.cmp(&b.0));
@@ -8862,21 +9897,7 @@ fn cmd_appdetails_bundle_manifest(args: &[String]) -> i32 {
     for (app, jf) in dirs.iter() {
         total = total.wrapping_add(1);
         seen = seen.wrapping_add(1);
-        let meta = match fs::metadata(jf) {
-            Ok(v) => v,
-            Err(e) => {
-                bad += 1;
-                note_io(writeln!(
-                    diag,
-                    "{}\t\tmetadata_unreadable\t{}\t{}",
-                    tsv_sanitize(app),
-                    tsv_sanitize(&jf.to_string_lossy()),
-                    tsv_sanitize(&c_strerror(&e))
-                ));
-                continue;
-            }
-        };
-        let body = match fs::read_to_string(jf) {
+        let body = match workflow::read_regular(jf).and_then(std::io::read_to_string) {
             Ok(v) => v,
             Err(e) => {
                 bad += 1;
@@ -8892,22 +9913,12 @@ fn cmd_appdetails_bundle_manifest(args: &[String]) -> i32 {
         };
         let pkg = json_string_value(&body, &["PackageName", "packageName", "package", "pkg"])
             .unwrap_or_default();
-        let sha = match sha256_file_hex(jf) {
-            Ok(v) => v,
-            Err(e) => {
-                bad += 1;
-                note_io(writeln!(
-                    diag,
-                    "{}\t{}\tsha256_failed\t{}\t{}",
-                    tsv_sanitize(app),
-                    tsv_sanitize(&pkg),
-                    tsv_sanitize(&jf.to_string_lossy()),
-                    tsv_sanitize(&c_strerror(&e))
-                ));
-                continue;
-            }
+        // Validate and hash the same bytes. A second path lookup could observe another generation.
+        let Ok(sha) = sha256_reader_hex(body.as_bytes()) else {
+            return 4;
         };
-        if (pkg.is_empty() || !appdetails_required_meta_ok(&body)) && baseline.get(app) != Some(&sha) {
+        let valid = !pkg.is_empty() && appdetails_required_meta_ok(&body);
+        if !valid && baseline.get(app) != Some(&sha) {
             bad += 1;
             note_io(writeln!(
                 diag,
@@ -8918,18 +9929,52 @@ fn cmd_appdetails_bundle_manifest(args: &[String]) -> i32 {
             ));
             continue;
         }
-        if pkg.is_empty() || !appdetails_required_meta_ok(&body) {
-            note_io(writeln!(diag, "{}\t{}\tlegacy_invalid_preserved_unchanged", tsv_sanitize(app), tsv_sanitize(&pkg)));
+        if !valid {
+            note_io(writeln!(
+                diag,
+                "{}\t{}\tlegacy_invalid_preserved_unchanged",
+                tsv_sanitize(app),
+                tsv_sanitize(&pkg)
+            ));
+        } else if expected
+            .get(app)
+            .is_some_and(|want| want.is_empty() || want == &pkg)
+        {
+            expected.remove(app);
         }
-        note_io(writeln!(
+        if writeln!(
             out,
             "{}\t{}\t{}\t{}",
             tsv_sanitize(app),
             tsv_sanitize(&pkg),
-            meta.len(),
+            body.len(),
             sha
+        )
+        .is_err()
+        {
+            drop(out);
+            let _ = fs::remove_file(&tmp_manifest);
+            return 4;
+        }
+        ok += 1;
+    }
+    for (app, pkg) in expected {
+        bad += 1;
+        note_io(writeln!(
+            diag,
+            "{}\t{}\texpected_missing_or_package_mismatch",
+            tsv_sanitize(&app),
+            tsv_sanitize(&pkg)
         ));
-        ok = ok.wrapping_add(1);
+        if writeln!(
+            report,
+            "本輪備份的應用清冊缺失或套件不符：{}",
+            tsv_sanitize(&app)
+        )
+        .is_err()
+        {
+            return 4;
+        }
     }
     drop(out);
     if let Ok(mut st) = File::create(&stats_file) {
@@ -8945,20 +9990,28 @@ fn cmd_appdetails_bundle_manifest(args: &[String]) -> i32 {
     }
     // Explicit manual deletion may remove the last App. Never infer emptiness
     // from a failed/partial directory scan or from a directory without metadata.
-    let allow_empty = args.len() == 6 && args[5] == "allow-empty-manual-delete";
-    let empty_verified = allow_empty && total == 0 && fs::read_dir(root).and_then(|rd| {
-        for entry in rd {
-            let entry = entry?;
-            let kind = entry.file_type()?;
-            if !kind.is_file() || (entry.file_name() != "manifest.tsv" && entry.path() != tmp_manifest) {
-                return Err(io::Error::other("unknown entry remains in empty metadata stage"));
-            }
-        }
-        Ok(())
-    }).is_ok();
+    let allow_empty = args.len() >= 6 && args[5] == "allow-empty-manual-delete";
+    let empty_verified = allow_empty
+        && total == 0
+        && fs::read_dir(root)
+            .and_then(|rd| {
+                for entry in rd {
+                    let entry = entry?;
+                    let kind = entry.file_type()?;
+                    if !kind.is_file()
+                        || (entry.file_name() != "manifest.tsv" && entry.path() != tmp_manifest)
+                    {
+                        return Err(io::Error::other(
+                            "unknown entry remains in empty metadata stage",
+                        ));
+                    }
+                }
+                Ok(())
+            })
+            .is_ok();
     if (total == 0 && !empty_verified) || bad > 0 || ok != total {
         let _ = fs::remove_file(&tmp_manifest);
-        println!("APPDETAILS_BUNDLE_MANIFEST\tBLOCK\ttotal={}\tok={}\tbad={}\tseen={}\telapsedMs={}\tschema=speedbackup.appdetails_bundle_manifest.v1", total, ok, bad, seen, start.elapsed().as_millis());
+        if writeln!(report, "APPDETAILS_BUNDLE_MANIFEST\tBLOCK\ttotal={}\tok={}\tbad={}\tseen={}\telapsedMs={}\tschema=speedbackup.appdetails_bundle_manifest.v1", total, ok, bad, seen, start.elapsed().as_millis()).is_err() { return 4; }
         return if total == 0 { 5 } else { 6 };
     }
     if fs::rename(&tmp_manifest, &manifest).is_err() {
@@ -8968,7 +10021,7 @@ fn cmd_appdetails_bundle_manifest(args: &[String]) -> i32 {
     if let Ok(mut f) = File::create(&ok_file) {
         note_io(writeln!(f, "{}", ok));
     }
-    println!("APPDETAILS_BUNDLE_MANIFEST\tOK\ttotal={}\tok={}\tbad=0\tseen={}\tmanifest={}\telapsedMs={}\tschema=speedbackup.appdetails_bundle_manifest.v1", total, ok, seen, tsv_sanitize(&manifest.to_string_lossy()), start.elapsed().as_millis());
+    if writeln!(report, "APPDETAILS_BUNDLE_MANIFEST\tOK\ttotal={}\tok={}\tbad=0\tseen={}\tmanifest={}\telapsedMs={}\tschema=speedbackup.appdetails_bundle_manifest.v1", total, ok, seen, tsv_sanitize(&manifest.to_string_lossy()), start.elapsed().as_millis()).is_err() { return 4; }
     0
 }
 
@@ -8980,13 +10033,28 @@ fn appdetails_seed_expansion_allowed(
     _ignored_remote_count: usize,
     bad: u64,
 ) -> bool {
-    missing_seed_len > 0
-        && stage_len >= scoped_payload_len
-        && missing_stage_len == 0
-        && bad == 0
+    missing_seed_len > 0 && stage_len >= scoped_payload_len && missing_stage_len == 0 && bad == 0
 }
 
 fn cmd_appdetails_bundle_audit(args: &[String]) -> i32 {
+    appdetails_bundle_audit_report(args, &mut io::stdout().lock(), None)
+}
+
+struct IndexAudit {
+    accepted: bool,
+    repair: bool,
+    tainted: bool,
+    expansion: bool,
+    ignored: usize,
+    sample: String,
+    reason: String,
+    missing: usize,
+}
+fn appdetails_bundle_audit_report(
+    args: &[String],
+    report: &mut dyn Write,
+    receipt: Option<&mut Option<IndexAudit>>,
+) -> i32 {
     if args.len() < 8 {
         return 2;
     }
@@ -9003,7 +10071,7 @@ fn cmd_appdetails_bundle_audit(args: &[String]) -> i32 {
         .map(|s| s == "1" || s.eq_ignore_ascii_case("true"))
         .unwrap_or(false);
     let stage = appdetails_stage_apps(root);
-    let seed = load_line_set(seed_list_path);
+    let seed = load_line_set(seed_list_path).unwrap_or_default();
     // These arguments are values, never inferred filesystem paths.
     let seed_state = seed_state_s.to_string();
     let mut seed_count = parse_u64_strict_default(seed_count_s, seed.len() as u64);
@@ -9072,7 +10140,9 @@ fn cmd_appdetails_bundle_audit(args: &[String]) -> i32 {
             Some(payload) if payload.is_empty() => {
                 if seed_ok {
                     missing_stage = set_missing(&seed, &stage);
-                    if !missing_stage.is_empty() { reason = "seed_not_covered_by_stage".to_owned(); }
+                    if !missing_stage.is_empty() {
+                        reason = "seed_not_covered_by_stage".to_owned();
+                    }
                 }
             }
             None => {
@@ -9155,10 +10225,18 @@ fn cmd_appdetails_bundle_audit(args: &[String]) -> i32 {
                 }
                 let body = match fs::read_to_string(&jf) {
                     Ok(v) => v,
-                    Err(_) => { bad += 1; continue; },
+                    Err(_) => {
+                        bad += 1;
+                        continue;
+                    }
                 };
-                let unchanged = baseline.get(&app).map(|old| sha256_file_hex(&jf).ok().as_ref() == Some(old)).unwrap_or(false);
-                if unchanged && !appdetails_required_meta_ok(&body) { legacy_warnings += 1; }
+                let unchanged = baseline
+                    .get(&app)
+                    .map(|old| sha256_reader_hex(body.as_bytes()).ok().as_ref() == Some(old))
+                    .unwrap_or(false);
+                if unchanged && !appdetails_required_meta_ok(&body) {
+                    legacy_warnings += 1;
+                }
                 let pkg =
                     json_string_value(&body, &["PackageName", "packageName", "package", "pkg"])
                         .unwrap_or_else(|| "unknown".to_string());
@@ -9174,7 +10252,11 @@ fn cmd_appdetails_bundle_audit(args: &[String]) -> i32 {
                     let relz = format!("{}/{}.tar.zst", app, entry);
                     let relt = format!("{}/{}.tar", app, entry);
                     if !(rels.contains(&relz) || rels.contains(&relt)) {
-                        if unchanged { legacy_warnings += 1; } else { bad += 1; }
+                        if unchanged {
+                            legacy_warnings += 1;
+                        } else {
+                            bad += 1;
+                        }
                         note_io(writeln!(badlog, "REMOTE_METADATA_PAYLOAD_STALE app={} package={} entry={} size={} rel={} reason=payload_missing", tsv_sanitize(&app), tsv_sanitize(&pkg), tsv_sanitize(entry), tsv_sanitize(&sz), tsv_sanitize(&relz)));
                     }
                 }
@@ -9244,11 +10326,22 @@ fn cmd_appdetails_bundle_audit(args: &[String]) -> i32 {
         (seed_expansion as u8).to_string(),
         tsv_sanitize(&ignored_remote_sample),
     ];
-    if fs::write(format!("{}.fields", out_prefix), fields.join("\n") + "\n").is_err() {
+    if let Some(slot) = receipt {
+        *slot = Some(IndexAudit {
+            accepted: status == "OK",
+            repair: seedless_repair,
+            tainted: seedless_tainted,
+            expansion: seed_expansion,
+            ignored: ignored_remote_count as usize,
+            sample: tsv_sanitize(&ignored_remote_sample),
+            reason: tsv_sanitize(&reason),
+            missing: missing_seed.len(),
+        });
+    } else if fs::write(format!("{}.fields", out_prefix), fields.join("\n") + "\n").is_err() {
         return 3;
     }
-    println!("APPDETAILS_BUNDLE_AUDIT\t{}\tstage={}\tseed={}\tremotePayloadApps={}\tremotePayloadTotal={}\tignoredRemotePayloadApps={}\tignoredRemotePayloadList={}.ignored_remote_payload_apps.lst\tignoredRemotePayloadSample={}\tmissingSeed={}\tmissingStage={}\tchecked={}\tbad={}\treason={}\tfirstMissing={}\tallowShrink={}\tseedlessRepair={}\tseedlessTainted={}\tseedExpansion={}\telapsedMs={}\tschema=speedbackup.appdetails_bundle_audit.v5",
-        status, stage.len(), seed_count, payload_count_i, remote_payload_total_i, ignored_remote_count, tsv_sanitize(out_prefix), tsv_sanitize(&ignored_remote_sample), missing_seed.len(), missing_stage.len(), checked, bad, tsv_sanitize(&reason), tsv_sanitize(&first_missing), if allow_shrink {1}else{0}, if seedless_repair {1}else{0}, if seedless_tainted {1}else{0}, if seed_expansion {1}else{0}, start.elapsed().as_millis());
+    if writeln!(report, "APPDETAILS_BUNDLE_AUDIT\t{}\tstage={}\tseed={}\tremotePayloadApps={}\tremotePayloadTotal={}\tignoredRemotePayloadApps={}\tignoredRemotePayloadList={}.ignored_remote_payload_apps.lst\tignoredRemotePayloadSample={}\tmissingSeed={}\tmissingStage={}\tchecked={}\tbad={}\treason={}\tfirstMissing={}\tallowShrink={}\tseedlessRepair={}\tseedlessTainted={}\tseedExpansion={}\telapsedMs={}\tschema=speedbackup.appdetails_bundle_audit.v5",
+        status, stage.len(), seed_count, payload_count_i, remote_payload_total_i, ignored_remote_count, tsv_sanitize(out_prefix), tsv_sanitize(&ignored_remote_sample), missing_seed.len(), missing_stage.len(), checked, bad, tsv_sanitize(&reason), tsv_sanitize(&first_missing), if allow_shrink {1}else{0}, if seedless_repair {1}else{0}, if seedless_tainted {1}else{0}, if seed_expansion {1}else{0}, start.elapsed().as_millis()).is_err() { return 4; }
     if reason == "ok" {
         0
     } else {
@@ -9342,7 +10435,7 @@ fn write_tsv_record(out: &mut File, args: std::fmt::Arguments<'_>) {
     note_io(out.write_all(record.as_bytes()));
 }
 
-fn cmd_selected_apps_map(args: &[String]) -> i32 {
+fn cmd_selected_apps_map(flow: &mut ScanIo<'_>, args: &[String]) -> i32 {
     if args.len() < 5 {
         return 2;
     }
@@ -9355,7 +10448,7 @@ fn cmd_selected_apps_map(args: &[String]) -> i32 {
         Ok(v) => v,
         Err(_) => return 4,
     };
-    let f = match File::open(raw_file) {
+    let f = match flow.reader(raw_file) {
         Ok(v) => v,
         Err(_) => return 3,
     };
@@ -9383,78 +10476,89 @@ fn cmd_selected_apps_map(args: &[String]) -> i32 {
         }
         let app = sanitize_app_folder_name(&name, &pkg);
         let ver = versions.get(&pkg).cloned().unwrap_or_default();
-        write_tsv_record(&mut out, format_args!("{}\t{}\t{}\t{}",
-            tsv_sanitize(&app),
-            tsv_sanitize(&pkg),
-            nodata,
-            tsv_sanitize(&ver)
-        ));
+        write_tsv_record(
+            &mut out,
+            format_args!(
+                "{}\t{}\t{}\t{}",
+                tsv_sanitize(&app),
+                tsv_sanitize(&pkg),
+                nodata,
+                tsv_sanitize(&ver)
+            ),
+        );
         rows += 1;
     }
-    println!("SELECTED_APPS_MAP\tOK\trows={}\tout={}\telapsedMs={}\tschema=speedbackup.selected_apps_map.v1", rows, tsv_sanitize(out_s), start.elapsed().as_millis());
+    note_io(writeln!(flow.output, "SELECTED_APPS_MAP\tOK\trows={}\tout={}\telapsedMs={}\tschema=speedbackup.selected_apps_map.v1", rows, tsv_sanitize(out_s), start.elapsed().as_millis()));
     0
 }
 
-fn cmd_appdetails_summary_map(args: &[String]) -> i32 {
+fn cmd_appdetails_summary_map(flow: &mut ScanIo<'_>, args: &[String]) -> i32 {
     if args.len() < 4 {
         return 2;
     }
     let start = Instant::now();
     let root = Path::new(&args[2]);
     let out_s = &args[3];
-    let mut out = match File::create(out_s) {
-        Ok(v) => v,
-        Err(_) => return 4,
+    let Ok(rows) = build_appdetails_summary(root, Path::new(out_s)) else {
+        return 4;
     };
-    let mut rows = 0u64;
-    if let Ok(rd) = fs::read_dir(root) {
-        for e in rd.flatten() {
-            let dir = e.path();
-            if !dir.is_dir() {
-                continue;
-            }
-            let app = match dir.file_name() {
-                Some(v) => v.to_string_lossy().into_owned(),
-                None => continue,
-            };
-            let jf = dir.join("app_details.json");
-            if !jf.is_file() {
-                continue;
-            }
-            let body = match fs::read_to_string(&jf) {
-                Ok(v) => v,
-                Err(_) => continue,
-            };
-            let pkg = json_string_value(&body, &["PackageName", "packageName", "package", "pkg"])
-                .unwrap_or_default();
-            let ver = health_first_apk_version(&json_top_object_values(&body));
-            let sz_user = appdetails_entry_size(&body, "user").unwrap_or_default();
-            let sz_user_de = appdetails_entry_size(&body, "user_de").unwrap_or_default();
-            let sz_data = appdetails_entry_size(&body, "data").unwrap_or_default();
-            let sz_obb = appdetails_entry_size(&body, "obb").unwrap_or_default();
-            let sz_media = appdetails_entry_size(&body, "media").unwrap_or_default();
-            let state_ok = if appstate_persistable_from_appdetails(&body) {
-                "1"
-            } else {
-                "0"
-            };
-            write_tsv_record(&mut out, format_args!("{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}",
-                tsv_sanitize(&app),
-                tsv_sanitize(&pkg),
-                tsv_sanitize(&ver),
-                tsv_sanitize(&sz_user),
-                tsv_sanitize(&sz_user_de),
-                tsv_sanitize(&sz_data),
-                tsv_sanitize(&sz_obb),
-                tsv_sanitize(&sz_media),
-                state_ok,
-                profile::entry_fingerprints(&body)
-            ));
-            rows += 1;
-        }
-    }
-    println!("APPDETAILS_SUMMARY_MAP\tOK\trows={}\troot={}\tout={}\telapsedMs={}\tschema=speedbackup.appdetails_summary_map.v1", rows, tsv_sanitize(&args[2]), tsv_sanitize(out_s), start.elapsed().as_millis());
+    note_io(writeln!(flow.output, "APPDETAILS_SUMMARY_MAP\tOK\trows={}\troot={}\tout={}\telapsedMs={}\tschema=speedbackup.appdetails_summary_map.v1", rows, tsv_sanitize(&args[2]), tsv_sanitize(out_s), start.elapsed().as_millis()));
     0
+}
+
+// Session stdout carries request frames only. The CLI owns its telemetry.
+fn build_appdetails_summary(root: &Path, output: &Path) -> std::io::Result<u64> {
+    let mut out = std::io::BufWriter::new(File::create(output)?);
+    let mut rows = 0u64;
+    for item in fs::read_dir(root)? {
+        let e = item?;
+        let dir = e.path();
+        if !e.file_type()?.is_dir() {
+            continue;
+        }
+        let app = match dir.file_name() {
+            Some(v) => v.to_string_lossy().into_owned(),
+            None => continue,
+        };
+        let jf = dir.join("app_details.json");
+        if !jf.symlink_metadata().is_ok_and(|m| m.is_file()) {
+            continue;
+        }
+        let body = match fs::read_to_string(&jf) {
+            Ok(v) => v,
+            Err(_) => continue,
+        };
+        let pkg = json_string_value(&body, &["PackageName", "packageName", "package", "pkg"])
+            .unwrap_or_default();
+        let ver = health_first_apk_version(&json_top_object_values(&body));
+        let sz_user = appdetails_entry_size(&body, "user").unwrap_or_default();
+        let sz_user_de = appdetails_entry_size(&body, "user_de").unwrap_or_default();
+        let sz_data = appdetails_entry_size(&body, "data").unwrap_or_default();
+        let sz_obb = appdetails_entry_size(&body, "obb").unwrap_or_default();
+        let sz_media = appdetails_entry_size(&body, "media").unwrap_or_default();
+        let state_ok = if appstate_persistable_from_appdetails(&body) {
+            "1"
+        } else {
+            "0"
+        };
+        writeln!(
+            out,
+            "{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}",
+            tsv_sanitize(&app),
+            tsv_sanitize(&pkg),
+            tsv_sanitize(&ver),
+            tsv_sanitize(&sz_user),
+            tsv_sanitize(&sz_user_de),
+            tsv_sanitize(&sz_data),
+            tsv_sanitize(&sz_obb),
+            tsv_sanitize(&sz_media),
+            state_ok,
+            profile::entry_fingerprints(&body)
+        )?;
+        rows += 1;
+    }
+    out.flush()?;
+    Ok(rows)
 }
 
 fn load_current_appstate_tsv(path_s: &str) -> HashMap<String, AppStateMatchCanon> {
@@ -9485,7 +10589,7 @@ fn load_current_appstate_tsv(path_s: &str) -> HashMap<String, AppStateMatchCanon
     out
 }
 
-fn cmd_appstate_match_map(args: &[String]) -> i32 {
+fn cmd_appstate_match_map(flow: &mut ScanIo<'_>, args: &[String]) -> i32 {
     if args.len() < 5 {
         return 2;
     }
@@ -9547,21 +10651,26 @@ fn cmd_appstate_match_map(args: &[String]) -> i32 {
             if eq {
                 matched = matched.wrapping_add(1);
             }
-            write_tsv_record(&mut out, format_args!("{}\t{}\t{}\t{}\t{}",
-                tsv_sanitize(&app),
-                tsv_sanitize(&pkg),
-                if old_ok { "1" } else { "0" },
-                if cur_ok { "1" } else { "0" },
-                if eq { "1" } else { "0" }
-            ));
+            write_tsv_record(
+                &mut out,
+                format_args!(
+                    "{}\t{}\t{}\t{}\t{}",
+                    tsv_sanitize(&app),
+                    tsv_sanitize(&pkg),
+                    if old_ok { "1" } else { "0" },
+                    if cur_ok { "1" } else { "0" },
+                    if eq { "1" } else { "0" }
+                ),
+            );
             rows = rows.wrapping_add(1);
         }
     }
-    println!("APPSTATE_MATCH_MAP\tOK\trows={}\tmatched={}\tcurrent={}\tout={}\telapsedMs={}\tschema=speedbackup.appstate_match_map.v1\tcanonical=speedbackup.appstate_match_canonical_v4.v1\tssaidPolicy=preserve_old_when_current_null\tssaidCurrentNullAccepted={}", rows, matched, current.len(), tsv_sanitize(out_s), start.elapsed().as_millis(), ssaid_current_null_accepted);
+    note_io(writeln!(flow.output, "APPSTATE_MATCH_MAP\tOK\trows={}\tmatched={}\tcurrent={}\tout={}\telapsedMs={}\tschema=speedbackup.appstate_match_map.v1\tcanonical=speedbackup.appstate_match_canonical_v4.v1\tssaidPolicy=preserve_old_when_current_null\tssaidCurrentNullAccepted={}", rows, matched, current.len(), tsv_sanitize(out_s), start.elapsed().as_millis(), ssaid_current_null_accepted));
     0
 }
 
 fn append_local_presize_bundle_stats(
+    starts: u8,
     path_s: &str,
     selected_ms: u128,
     summary_ms: u128,
@@ -9578,7 +10687,7 @@ fn append_local_presize_bundle_stats(
         && writeln!(out, "bundleAppstateElapsedMs\t{}", appstate_ms).is_ok()
         && writeln!(out, "bundlePresizeElapsedMs\t{}", presize_ms).is_ok()
         && writeln!(out, "bundleTotalElapsedMs\t{}", total_ms).is_ok()
-        && writeln!(out, "bundleProcessStarts\t1").is_ok()
+        && writeln!(out, "bundleProcessStarts\t{starts}").is_ok()
         && writeln!(
             out,
             "bundleSchema\tspeedscan.local_fastskip_presize_bundle_v1.v1"
@@ -9586,7 +10695,7 @@ fn append_local_presize_bundle_stats(
         .is_ok()
 }
 
-fn cmd_local_fastskip_presize_bundle_v1(args: &[String]) -> i32 {
+fn cmd_local_fastskip_presize_bundle_v1(flow: &mut ScanIo<'_>, args: &[String]) -> i32 {
     if args.len() < 22 {
         return 2;
     }
@@ -9620,10 +10729,10 @@ fn cmd_local_fastskip_presize_bundle_v1(args: &[String]) -> i32 {
         pkg_ver.to_string(),
         out_selected.to_string(),
     ];
-    let rc = cmd_selected_apps_map(&selected_args);
+    let rc = cmd_selected_apps_map(flow, &selected_args);
     let selected_ms = selected_start.elapsed().as_millis();
     if rc != 0 {
-        println!("LOCAL_FASTSKIP_PRESIZE_BUNDLE\tFAIL\tstage=selected\trc={}\telapsedMs={}\tschema=speedscan.local_fastskip_presize_bundle_v1.v1", rc, total_start.elapsed().as_millis());
+        note_io(writeln!(flow.output, "LOCAL_FASTSKIP_PRESIZE_BUNDLE\tFAIL\tstage=selected\trc={}\telapsedMs={}\tschema=speedscan.local_fastskip_presize_bundle_v1.v1", rc, total_start.elapsed().as_millis()));
         return rc;
     }
 
@@ -9634,10 +10743,10 @@ fn cmd_local_fastskip_presize_bundle_v1(args: &[String]) -> i32 {
         appdetails_root.to_string(),
         out_summary.to_string(),
     ];
-    let rc = cmd_appdetails_summary_map(&summary_args);
+    let rc = cmd_appdetails_summary_map(flow, &summary_args);
     let summary_ms = summary_start.elapsed().as_millis();
     if rc != 0 {
-        println!("LOCAL_FASTSKIP_PRESIZE_BUNDLE\tFAIL\tstage=summary\trc={}\telapsedMs={}\tschema=speedscan.local_fastskip_presize_bundle_v1.v1", rc, total_start.elapsed().as_millis());
+        note_io(writeln!(flow.output, "LOCAL_FASTSKIP_PRESIZE_BUNDLE\tFAIL\tstage=summary\trc={}\telapsedMs={}\tschema=speedscan.local_fastskip_presize_bundle_v1.v1", rc, total_start.elapsed().as_millis()));
         return rc;
     }
 
@@ -9655,11 +10764,11 @@ fn cmd_local_fastskip_presize_bundle_v1(args: &[String]) -> i32 {
             current_appstate.to_string(),
             out_state.to_string(),
         ];
-        cmd_appstate_match_map(&state_args)
+        cmd_appstate_match_map(flow, &state_args)
     };
     let appstate_ms = appstate_start.elapsed().as_millis();
     if rc != 0 {
-        println!("LOCAL_FASTSKIP_PRESIZE_BUNDLE\tFAIL\tstage=appstate\trc={}\telapsedMs={}\tschema=speedscan.local_fastskip_presize_bundle_v1.v1", rc, total_start.elapsed().as_millis());
+        note_io(writeln!(flow.output, "LOCAL_FASTSKIP_PRESIZE_BUNDLE\tFAIL\tstage=appstate\trc={}\telapsedMs={}\tschema=speedscan.local_fastskip_presize_bundle_v1.v1", rc, total_start.elapsed().as_millis()));
         return rc;
     }
 
@@ -9684,15 +10793,17 @@ fn cmd_local_fastskip_presize_bundle_v1(args: &[String]) -> i32 {
         user_root.to_string(),
         user_de_root.to_string(),
     ];
-    let rc = cmd_local_fastskip_presize_plan_v4(&presize_args);
+    let rc = cmd_local_fastskip_presize_plan_v4(flow, &presize_args);
     let presize_ms = presize_start.elapsed().as_millis();
     if rc != 0 {
-        println!("LOCAL_FASTSKIP_PRESIZE_BUNDLE\tFAIL\tstage=presize\trc={}\telapsedMs={}\tschema=speedscan.local_fastskip_presize_bundle_v1.v1", rc, total_start.elapsed().as_millis());
+        note_io(writeln!(flow.output, "LOCAL_FASTSKIP_PRESIZE_BUNDLE\tFAIL\tstage=presize\trc={}\telapsedMs={}\tschema=speedscan.local_fastskip_presize_bundle_v1.v1", rc, total_start.elapsed().as_millis()));
         return rc;
     }
 
     let total_ms = total_start.elapsed().as_millis();
+    let starts = u8::from(flow.input.is_none());
     if !append_local_presize_bundle_stats(
+        starts,
         out_stats,
         selected_ms,
         summary_ms,
@@ -9700,20 +10811,17 @@ fn cmd_local_fastskip_presize_bundle_v1(args: &[String]) -> i32 {
         presize_ms,
         total_ms,
     ) {
-        println!("LOCAL_FASTSKIP_PRESIZE_BUNDLE\tFAIL\tstage=stats_append\trc=4\telapsedMs={}\tschema=speedscan.local_fastskip_presize_bundle_v1.v1", total_ms);
+        note_io(writeln!(flow.output, "LOCAL_FASTSKIP_PRESIZE_BUNDLE\tFAIL\tstage=stats_append\trc=4\telapsedMs={}\tschema=speedscan.local_fastskip_presize_bundle_v1.v1", total_ms));
         return 4;
     }
-    println!("LOCAL_FASTSKIP_PRESIZE_BUNDLE\tOK\tselectedElapsedMs={}\tsummaryElapsedMs={}\tappstateElapsedMs={}\tpresizeElapsedMs={}\ttotalElapsedMs={}\tprocessStarts=1\tschema=speedscan.local_fastskip_presize_bundle_v1.v1",
-        selected_ms, summary_ms, appstate_ms, presize_ms, total_ms);
+    note_io(writeln!(flow.output, "LOCAL_FASTSKIP_PRESIZE_BUNDLE\tOK\tselectedElapsedMs={}\tsummaryElapsedMs={}\tappstateElapsedMs={}\tpresizeElapsedMs={}\ttotalElapsedMs={}\tprocessStarts={starts}\tschema=speedscan.local_fastskip_presize_bundle_v1.v1",
+        selected_ms, summary_ms, appstate_ms, presize_ms, total_ms));
     0
 }
 
 fn rewrite_remote_presize_diag(path_s: &str) -> bool {
-    let rows = read_tsv_rows(path_s);
-    let mut out = match File::create(path_s) {
-        Ok(v) => v,
-        Err(_) => return false,
-    };
+    let rows = read_tsv_rows_required(path_s);
+    let mut out = Vec::new();
     for mut r in rows {
         if r.len() >= 3 {
             r[2] = match r[2].as_str() {
@@ -9727,7 +10835,15 @@ fn rewrite_remote_presize_diag(path_s: &str) -> bool {
             return false;
         }
     }
-    true
+    !COMMAND_IO_FAILED.get()
+        && publish_file::publish_bytes_guarded(
+            &out,
+            Path::new(path_s),
+            Some(0o600),
+            false,
+            &mut || Ok(()),
+        )
+        .is_ok()
 }
 
 struct AppendRemotePresizeBundleStatsArgs<'a> {
@@ -9741,7 +10857,10 @@ struct AppendRemotePresizeBundleStatsArgs<'a> {
     total_ms: u128,
 }
 
-fn append_remote_presize_bundle_stats(args: AppendRemotePresizeBundleStatsArgs<'_>) -> bool {
+fn append_remote_presize_bundle_stats(
+    starts: u8,
+    args: AppendRemotePresizeBundleStatsArgs<'_>,
+) -> bool {
     let AppendRemotePresizeBundleStatsArgs {
         path_s,
         selected_ms,
@@ -9763,7 +10882,7 @@ fn append_remote_presize_bundle_stats(args: AppendRemotePresizeBundleStatsArgs<'
         && writeln!(out, "bundlePayloadElapsedMs\t{}", payload_ms).is_ok()
         && writeln!(out, "bundlePresizeElapsedMs\t{}", presize_ms).is_ok()
         && writeln!(out, "bundleTotalElapsedMs\t{}", total_ms).is_ok()
-        && writeln!(out, "bundleProcessStarts\t1").is_ok()
+        && writeln!(out, "bundleProcessStarts\t{starts}").is_ok()
         && writeln!(
             out,
             "bundleSchema\tspeedscan.remote_fastskip_presize_bundle_v1.v1"
@@ -9771,7 +10890,7 @@ fn append_remote_presize_bundle_stats(args: AppendRemotePresizeBundleStatsArgs<'
         .is_ok()
 }
 
-fn cmd_remote_fastskip_presize_bundle_v1(args: &[String]) -> i32 {
+fn cmd_remote_fastskip_presize_bundle_v1(flow: &mut ScanIo<'_>, args: &[String]) -> i32 {
     if args.len() < 23 {
         return 2;
     }
@@ -9806,10 +10925,10 @@ fn cmd_remote_fastskip_presize_bundle_v1(args: &[String]) -> i32 {
         pkg_ver.to_string(),
         out_selected.to_string(),
     ];
-    let rc = cmd_selected_apps_map(&selected_args);
+    let rc = cmd_selected_apps_map(flow, &selected_args);
     let selected_ms = selected_start.elapsed().as_millis();
     if rc != 0 {
-        println!("REMOTE_FASTSKIP_PRESIZE_BUNDLE\tFAIL\tstage=selected\trc={}\telapsedMs={}\tschema=speedscan.remote_fastskip_presize_bundle_v1.v1",rc,total_start.elapsed().as_millis());
+        note_io(writeln!(flow.output, "REMOTE_FASTSKIP_PRESIZE_BUNDLE\tFAIL\tstage=selected\trc={}\telapsedMs={}\tschema=speedscan.remote_fastskip_presize_bundle_v1.v1",rc,total_start.elapsed().as_millis()));
         return rc;
     }
 
@@ -9820,10 +10939,10 @@ fn cmd_remote_fastskip_presize_bundle_v1(args: &[String]) -> i32 {
         appdetails_root.to_string(),
         out_summary.to_string(),
     ];
-    let rc = cmd_appdetails_summary_map(&summary_args);
+    let rc = cmd_appdetails_summary_map(flow, &summary_args);
     let summary_ms = summary_start.elapsed().as_millis();
     if rc != 0 {
-        println!("REMOTE_FASTSKIP_PRESIZE_BUNDLE\tFAIL\tstage=summary\trc={}\telapsedMs={}\tschema=speedscan.remote_fastskip_presize_bundle_v1.v1",rc,total_start.elapsed().as_millis());
+        note_io(writeln!(flow.output, "REMOTE_FASTSKIP_PRESIZE_BUNDLE\tFAIL\tstage=summary\trc={}\telapsedMs={}\tschema=speedscan.remote_fastskip_presize_bundle_v1.v1",rc,total_start.elapsed().as_millis()));
         return rc;
     }
 
@@ -9841,11 +10960,11 @@ fn cmd_remote_fastskip_presize_bundle_v1(args: &[String]) -> i32 {
             current_appstate.to_string(),
             out_state.to_string(),
         ];
-        cmd_appstate_match_map(&state_args)
+        cmd_appstate_match_map(flow, &state_args)
     };
     let appstate_ms = appstate_start.elapsed().as_millis();
     if rc != 0 {
-        println!("REMOTE_FASTSKIP_PRESIZE_BUNDLE\tFAIL\tstage=appstate\trc={}\telapsedMs={}\tschema=speedscan.remote_fastskip_presize_bundle_v1.v1",rc,total_start.elapsed().as_millis());
+        note_io(writeln!(flow.output, "REMOTE_FASTSKIP_PRESIZE_BUNDLE\tFAIL\tstage=appstate\trc={}\telapsedMs={}\tschema=speedscan.remote_fastskip_presize_bundle_v1.v1",rc,total_start.elapsed().as_millis()));
         return rc;
     }
 
@@ -9861,16 +10980,16 @@ fn cmd_remote_fastskip_presize_bundle_v1(args: &[String]) -> i32 {
         user_root.to_string(),
         user_de_root.to_string(),
     ];
-    let rc = cmd_backup_entry_presence_map(&presence_args);
+    let rc = cmd_backup_entry_presence_map(flow, &presence_args);
     let presence_ms = presence_start.elapsed().as_millis();
     if rc != 0 {
-        println!("REMOTE_FASTSKIP_PRESIZE_BUNDLE\tFAIL\tstage=presence\trc={}\telapsedMs={}\tschema=speedscan.remote_fastskip_presize_bundle_v1.v1",rc,total_start.elapsed().as_millis());
+        note_io(writeln!(flow.output, "REMOTE_FASTSKIP_PRESIZE_BUNDLE\tFAIL\tstage=presence\trc={}\telapsedMs={}\tschema=speedscan.remote_fastskip_presize_bundle_v1.v1",rc,total_start.elapsed().as_millis()));
         return rc;
     }
 
     let payload_start = Instant::now();
     if fs::copy(remote_payload_rels, out_payload_set).is_err() {
-        println!("REMOTE_FASTSKIP_PRESIZE_BUNDLE\tFAIL\tstage=payload_copy\trc=4\telapsedMs={}\tschema=speedscan.remote_fastskip_presize_bundle_v1.v1",total_start.elapsed().as_millis());
+        note_io(writeln!(flow.output, "REMOTE_FASTSKIP_PRESIZE_BUNDLE\tFAIL\tstage=payload_copy\trc=4\telapsedMs={}\tschema=speedscan.remote_fastskip_presize_bundle_v1.v1",total_start.elapsed().as_millis()));
         return 4;
     }
     let archive_args = vec![
@@ -9879,10 +10998,10 @@ fn cmd_remote_fastskip_presize_bundle_v1(args: &[String]) -> i32 {
         out_payload_set.to_string(),
         out_archives.to_string(),
     ];
-    let rc = cmd_payload_archive_set(&archive_args);
+    let rc = cmd_payload_archive_set(flow, &archive_args);
     let payload_ms = payload_start.elapsed().as_millis();
     if rc != 0 {
-        println!("REMOTE_FASTSKIP_PRESIZE_BUNDLE\tFAIL\tstage=payload_archive\trc={}\telapsedMs={}\tschema=speedscan.remote_fastskip_presize_bundle_v1.v1",rc,total_start.elapsed().as_millis());
+        note_io(writeln!(flow.output, "REMOTE_FASTSKIP_PRESIZE_BUNDLE\tFAIL\tstage=payload_archive\trc={}\telapsedMs={}\tschema=speedscan.remote_fastskip_presize_bundle_v1.v1",rc,total_start.elapsed().as_millis()));
         return rc;
     }
 
@@ -9895,51 +11014,58 @@ fn cmd_remote_fastskip_presize_bundle_v1(args: &[String]) -> i32 {
     live.sort();
     live.dedup();
     let presize_start = Instant::now();
-    let rc = run_fastskip_presize_plan_v4_after_facts(RunFastskipPresizePlanV4AfterFactsArgs {
-        summary: out_summary,
-        state: out_state,
-        blackset,
-        out_exists,
-        out_archives,
-        out_manifest,
-        out_stats,
-        out_diag,
-        out_tiny,
-        backup_mode,
-        blacklist_mode,
-        android_root,
-        user_root,
-        user_de_root,
-        selected_rows: &selected_rows,
-        live: &live,
-        presence_ms,
-        archive_ms: payload_ms,
-        total_start: presize_total_start,
-        schema: "speedscan.remote_fastskip_presize_bundle_v1.v1",
-        log_prefix: "REMOTE_FASTSKIP_PRESIZE_PLAN_V4",
-    });
+    let rc = run_fastskip_presize_plan_v4_after_facts(
+        flow,
+        RunFastskipPresizePlanV4AfterFactsArgs {
+            summary: out_summary,
+            state: out_state,
+            blackset,
+            out_exists,
+            out_archives,
+            out_manifest,
+            out_stats,
+            out_diag,
+            out_tiny,
+            backup_mode,
+            blacklist_mode,
+            android_root,
+            user_root,
+            user_de_root,
+            selected_rows: &selected_rows,
+            live: &live,
+            presence_ms,
+            archive_ms: payload_ms,
+            total_start: presize_total_start,
+            schema: "speedscan.remote_fastskip_presize_bundle_v1.v1",
+            log_prefix: "REMOTE_FASTSKIP_PRESIZE_PLAN_V4",
+        },
+    );
     let presize_ms = presize_start.elapsed().as_millis();
     if rc != 0 {
-        println!("REMOTE_FASTSKIP_PRESIZE_BUNDLE\tFAIL\tstage=presize\trc={}\telapsedMs={}\tschema=speedscan.remote_fastskip_presize_bundle_v1.v1",rc,total_start.elapsed().as_millis());
+        note_io(writeln!(flow.output, "REMOTE_FASTSKIP_PRESIZE_BUNDLE\tFAIL\tstage=presize\trc={}\telapsedMs={}\tschema=speedscan.remote_fastskip_presize_bundle_v1.v1",rc,total_start.elapsed().as_millis()));
         return rc;
     }
     if !rewrite_remote_presize_diag(out_diag) {
         return 4;
     }
     let total_ms = total_start.elapsed().as_millis();
-    if !append_remote_presize_bundle_stats(AppendRemotePresizeBundleStatsArgs {
-        path_s: out_stats,
-        selected_ms,
-        summary_ms,
-        appstate_ms,
-        presence_ms,
-        payload_ms,
-        presize_ms,
-        total_ms,
-    }) {
+    let starts = u8::from(flow.input.is_none());
+    if !append_remote_presize_bundle_stats(
+        starts,
+        AppendRemotePresizeBundleStatsArgs {
+            path_s: out_stats,
+            selected_ms,
+            summary_ms,
+            appstate_ms,
+            presence_ms,
+            payload_ms,
+            presize_ms,
+            total_ms,
+        },
+    ) {
         return 4;
     }
-    println!("REMOTE_FASTSKIP_PRESIZE_BUNDLE\tOK\tselectedElapsedMs={}\tsummaryElapsedMs={}\tappstateElapsedMs={}\tpresenceElapsedMs={}\tpayloadElapsedMs={}\tpresizeElapsedMs={}\ttotalElapsedMs={}\tprocessStarts=1\tschema=speedscan.remote_fastskip_presize_bundle_v1.v1",selected_ms,summary_ms,appstate_ms,presence_ms,payload_ms,presize_ms,total_ms);
+    note_io(writeln!(flow.output, "REMOTE_FASTSKIP_PRESIZE_BUNDLE\tOK\tselectedElapsedMs={}\tsummaryElapsedMs={}\tappstateElapsedMs={}\tpresenceElapsedMs={}\tpayloadElapsedMs={}\tpresizeElapsedMs={}\ttotalElapsedMs={}\tprocessStarts={starts}\tschema=speedscan.remote_fastskip_presize_bundle_v1.v1",selected_ms,summary_ms,appstate_ms,presence_ms,payload_ms,presize_ms,total_ms));
     0
 }
 
@@ -9987,17 +11113,24 @@ fn cmd_remote_orphan_plan(args: &[String]) -> i32 {
         args[1] == "remote-app-delete-plan",
     ) {
         Ok(summary) => {
-            println!("{}", summary);
-            0
+            let mut out = BufWriter::new(io::stdout().lock());
+            i32::from(
+                writeln!(out, "{summary}")
+                    .and_then(|_| out.flush())
+                    .is_err(),
+            )
         }
         Err(error) => {
-            eprintln!("REMOTE_ORPHAN_PLAN\tFAIL\t{}", error);
+            let _ = writeln!(io::stderr().lock(), "REMOTE_ORPHAN_PLAN\tFAIL\t{error}");
             4
         }
     }
 }
 
 fn cmd_remote_manifest_plan(args: &[String]) -> i32 {
+    remote_manifest_report(args, &mut std::io::stdout().lock())
+}
+fn remote_manifest_report(args: &[String], out: &mut dyn Write) -> i32 {
     if args.len() < 6 {
         return 2;
     }
@@ -10070,8 +11203,8 @@ fn cmd_remote_manifest_plan(args: &[String]) -> i32 {
             start.elapsed().as_millis()
         ));
     }
-    println!("REMOTE_MANIFEST_PLAN\tOK\tremoteApps={}\tremotePayloadRels={}\tbundleApps={}\tfolderWithoutAppdetails={}\torphanCandidates={}\tinstalledPkgs={}\tremoteState={}\telapsedMs={}\tschema=speedbackup.remote_manifest_plan.v1",
-        remote_apps.len(), remote_rels.len(), bundle_apps.len(), folder_without_appdetails.len(), orphan_rows.len(), installed.len(), tsv_sanitize(&remote_state), start.elapsed().as_millis());
+    if writeln!(out,"REMOTE_MANIFEST_PLAN\tOK\tremoteApps={}\tremotePayloadRels={}\tbundleApps={}\tfolderWithoutAppdetails={}\torphanCandidates={}\tinstalledPkgs={}\tremoteState={}\telapsedMs={}\tschema=speedbackup.remote_manifest_plan.v1",
+        remote_apps.len(), remote_rels.len(), bundle_apps.len(), folder_without_appdetails.len(), orphan_rows.len(), installed.len(), tsv_sanitize(&remote_state), start.elapsed().as_millis()).is_err(){return 3;}
     0
 }
 
@@ -10087,37 +11220,41 @@ fn cmd_restore_payload_plan(args: &[String]) -> i32 {
     let mut split_count = 0u64;
     let mut base_present = false;
     let mut payloads: Vec<String> = Vec::new();
-    // Optional execution list preserves backup-root-index's broader legacy
-    // acceptance (including malformed archive suffixes), not metadata tails.
-    let mut execution_payloads: Vec<String> = Vec::new();
-    let execution_only = args.get(6).map(String::as_str) == Some("execution-only-v1");
-    if args.get(5).is_some() && validate_root_dir_for_speedscan(&args[2]).is_err() {
-        // Match backup-root-index's no-follow root gate; shell retains its
-        // established scanner/find fallback for symlink or invalid roots.
-        return 3;
-    }
     let inventory_path = format!("{}.apk_inventory.tsv", out_prefix);
-    if !execution_only {
-        if let Err(error) = restore_apk_inventory::begin(Path::new(&inventory_path)) {
-            eprintln!("RESTORE_APK_INVENTORY_FAILED stage=clear_previous reason={}", error);
-            return 1;
-        }
+    if let Err(error) = restore_apk_inventory::begin(Path::new(&inventory_path)) {
+        eprintln!(
+            "RESTORE_APK_INVENTORY_FAILED stage=clear_previous reason={}",
+            error
+        );
+        return 1;
     }
     let mut inventory: Vec<(String, u64)> = Vec::new();
     let mut inventory_valid = true;
     if let Ok(rd) = fs::read_dir(app_dir) {
         for e in rd {
-            let e = match e { Ok(e) => e, Err(_) => { inventory_valid = false; continue; } };
-            let p = e.path();
-            let metadata = match if execution_only { fs::symlink_metadata(&p) } else { fs::metadata(&p) } {
-                Ok(m) => m, Err(_) => { inventory_valid = false; continue; }
+            let e = match e {
+                Ok(e) => e,
+                Err(_) => {
+                    inventory_valid = false;
+                    continue;
+                }
             };
-            if !metadata.is_file() { continue; }
+            let p = e.path();
+            let metadata = match fs::metadata(&p) {
+                Ok(m) => m,
+                Err(_) => {
+                    inventory_valid = false;
+                    continue;
+                }
+            };
+            if !metadata.is_file() {
+                continue;
+            }
             let name = match p.file_name() {
                 Some(v) => v.to_string_lossy().into_owned(),
                 None => continue,
             };
-            if !execution_only && name.ends_with(".apk") && !name.starts_with('.') {
+            if name.ends_with(".apk") && !name.starts_with('.') {
                 match p.file_name().and_then(|n| n.to_str()) {
                     Some(exact_name) => inventory.push((exact_name.to_owned(), metadata.len())),
                     None => inventory_valid = false,
@@ -10130,34 +11267,12 @@ fn cmd_restore_payload_plan(args: &[String]) -> i32 {
                     split_count = split_count.wrapping_add(1);
                 }
             }
-            if (name.contains(".tar") || name.contains(".zst"))
-                && e.file_type().map(|t| t.is_file()).unwrap_or(false)
-            {
-                execution_payloads.push(p.to_string_lossy().into_owned());
-            }
             if appdetails_is_payload_tail(&name) {
                 payloads.push(name);
             }
         }
-    }
-    else {
+    } else {
         inventory_valid = false;
-    }
-    if let Some(output) = args.get(5) {
-        execution_payloads.sort();
-        // Never invent a sanitized pathname. The old TSV index projects such
-        // names differently; reject this optimization and use that exact path.
-        if !inventory_valid || execution_payloads.iter().any(|p| p.contains(['\t', '\r', '\n'])) {
-            return 1;
-        }
-        if fs::write(output, execution_payloads.iter()
-            .map(|p| format!("{}\n", p)).collect::<String>()).is_err() {
-            return 1;
-        }
-    }
-    if execution_only {
-        println!("RESTORE_PAYLOAD_EXECUTION\t1");
-        return 0;
     }
     payloads.sort();
     let apk_kind = if apk_count == 0 {
@@ -10174,36 +11289,40 @@ fn cmd_restore_payload_plan(args: &[String]) -> i32 {
                 .unwrap_or_default();
         }
     }
-    if let Ok(mut f) = File::create(format!("{}.payloads.tsv", out_prefix)) {
-        note_io(writeln!(f, "name"));
-        for x in payloads.iter() {
-            note_io(writeln!(f, "{}", tsv_sanitize(x)));
+    let mut names = b"name\n".to_vec();
+    for name in &payloads {
+        if name.chars().any(char::is_control) || writeln!(names, "{name}").is_err() {
+            eprintln!("invalid payload name");
+            return 4;
         }
     }
-    if let Ok(mut f) = File::create(format!("{}.stats", out_prefix)) {
-        note_io(writeln!(
-            f,
-            "package\tapkKind\tapkCount\tsplitCount\tbasePresent\tpayloadCount\telapsedMs"
-        ));
-        note_io(writeln!(
-            f,
-            "{}\t{}\t{}\t{}\t{}\t{}\t{}",
-            tsv_sanitize(&package),
-            apk_kind,
-            apk_count,
-            split_count,
-            if base_present { 1 } else { 0 },
-            payloads.len(),
-            start.elapsed().as_millis()
-        ));
+    let stats = format!("package\tapkKind\tapkCount\tsplitCount\tbasePresent\tpayloadCount\telapsedMs\n{}\t{}\t{}\t{}\t{}\t{}\t{}\n",
+        tsv_sanitize(&package), apk_kind, apk_count, split_count, u8::from(base_present), payloads.len(), start.elapsed().as_millis());
+    for (suffix, bytes) in [
+        ("payloads.tsv", names.as_slice()),
+        ("stats", stats.as_bytes()),
+    ] {
+        if let Err(e) = publish_file::publish_bytes_guarded(
+            bytes,
+            Path::new(&format!("{out_prefix}.{suffix}")),
+            Some(0o600),
+            false,
+            &mut || Ok(()),
+        ) {
+            eprintln!("restore {suffix}: {e}");
+            return 4;
+        }
+    }
+    if inventory_valid {
+        if let Err(error) =
+            restore_apk_inventory::publish(Path::new(&inventory_path), &args[2], &inventory)
+        {
+            eprintln!("RESTORE_APK_INVENTORY_FAILED reason={}", error);
+            return 4;
+        }
     }
     println!("RESTORE_PAYLOAD_PLAN\tOK\tpackage={}\tapkKind={}\tapkCount={}\tsplitCount={}\tbasePresent={}\tpayloadCount={}\telapsedMs={}\tschema=speedbackup.restore_payload_plan_full.v1",
         tsv_sanitize(&package), apk_kind, apk_count, split_count, if base_present {1}else{0}, payloads.len(), start.elapsed().as_millis());
-    if inventory_valid {
-        if let Err(error) = restore_apk_inventory::publish(Path::new(&inventory_path), &args[2], &inventory) {
-            eprintln!("RESTORE_APK_INVENTORY_FAILED reason={}", error);
-        }
-    }
     if apk_count == 0 {
         5
     } else {
@@ -10211,7 +11330,7 @@ fn cmd_restore_payload_plan(args: &[String]) -> i32 {
     }
 }
 
-fn cmd_manifest_diff_cache_index(args: &[String]) -> i32 {
+fn cmd_manifest_diff_cache_index(flow: &mut ScanIo<'_>, args: &[String]) -> i32 {
     if args.len() < 9 {
         return 2;
     }
@@ -10233,16 +11352,25 @@ fn cmd_manifest_diff_cache_index(args: &[String]) -> i32 {
     let remote_rows = read_tsv_rows_required(remote_summary);
     let dir_rows = read_tsv_rows_required(dirsizes);
     let payload_rows = read_tsv_rows_required(payload_set);
-    let changed_set = load_line_set(changed);
+    let Ok(changed_set) = load_line_set(changed) else {
+        return 4;
+    };
     // One map per batch; an absent/unreadable state map disables data fast-skip.
-    let states: HashMap<String, bool> = args.get(9)
-        .and_then(|p| read_lines(Path::new(p)).ok()).unwrap_or_default()
-        .iter().filter_map(|line| {
+    let states: HashMap<String, bool> = args
+        .get(9)
+        .and_then(|p| read_lines(Path::new(p)).ok())
+        .unwrap_or_default()
+        .iter()
+        .filter_map(|line| {
             let r: Vec<&str> = line.split('\t').collect();
             (r.len() >= 5).then(|| (r[0].to_owned(), r[2] == "1" && r[3] == "1" && r[4] == "1"))
-        }).collect();
-    let state_valid: HashSet<&str> = remote_rows.iter()
-        .filter(|r| r.len() >= 9 && r[8] == "1").map(|r| r[0].as_str()).collect();
+        })
+        .collect();
+    let state_valid: HashSet<&str> = remote_rows
+        .iter()
+        .filter(|r| r.len() >= 9 && r[8] == "1")
+        .map(|r| r[0].as_str())
+        .collect();
 
     let mut r_app: HashSet<String> = HashSet::new();
     let mut rver: HashMap<String, String> = HashMap::new();
@@ -10374,8 +11502,12 @@ fn cmd_manifest_diff_cache_index(args: &[String]) -> i32 {
                 check_entry("user_de", &mut ok, &mut reason);
             }
         }
-        if ok && backup_mode == "true" && !nodata && pkg != "bin.mt.plus"
-            && (!state_valid.contains(app.as_str()) || states.get(app) != Some(&true)) {
+        if ok
+            && backup_mode == "true"
+            && !nodata
+            && pkg != "bin.mt.plus"
+            && (!state_valid.contains(app.as_str()) || states.get(app) != Some(&true))
+        {
             ok = false;
             reason = "appstate_changed_or_unverified".to_owned();
         }
@@ -10420,8 +11552,8 @@ fn cmd_manifest_diff_cache_index(args: &[String]) -> i32 {
             payload_missing
         ));
     }
-    println!("MANIFEST_DIFF_CACHE_INDEX\tOK\tselected={}\tremote={}\tdirRows={}\tpayloadRows={}\tfastSkip={}\tmiss={}\tpayloadMissing={}\telapsedMs={}\tschema=speedbackup.manifest_diff_cache_index.v2",
-        selected_rows.len(), remote_rows.len(), dir_rows.len(), payload_rows.len(), fast_count, miss_count, payload_missing, start.elapsed().as_millis());
+    note_io(writeln!(flow.output, "MANIFEST_DIFF_CACHE_INDEX\tOK\tselected={}\tremote={}\tdirRows={}\tpayloadRows={}\tfastSkip={}\tmiss={}\tpayloadMissing={}\telapsedMs={}\tschema=speedbackup.manifest_diff_cache_index.v2",
+        selected_rows.len(), remote_rows.len(), dir_rows.len(), payload_rows.len(), fast_count, miss_count, payload_missing, start.elapsed().as_millis()));
     0
 }
 
@@ -10449,94 +11581,238 @@ pub(crate) fn file_rpc_dispatch(args: &[String]) -> i32 {
         Some("internal-tree-clear-frozen") => internal_tree::frozen_command(&args[1..]),
         Some("uid-frozen-check") => crate::procwait::verify_uid_frozen_command(&args[1..]),
         Some("uid-frozen-snapshot") => crate::procwait::snapshot_uid_frozen_command(&args[1..]),
-        Some("uid-frozen-continuity") => crate::procwait::verify_uid_frozen_continuity_command(&args[1..]),
+        Some("uid-frozen-continuity") => {
+            crate::procwait::verify_uid_frozen_continuity_command(&args[1..])
+        }
         Some("pkg-gone-check") => crate::procwait::verify_pkg_gone_command(&args[1..], false),
         Some("pkg-gone-if-gone") => crate::procwait::verify_pkg_gone_command(&args[1..], true),
         Some("app-permissions") => android_policy::command(&args[1..], "permissions"),
         Some("app-permissions-verify") if args.len() == 7 => {
-            let Ok(api) = args[6].parse::<u32>() else { return 2; };
-            if api < 26 { return 2; }
-            let Some(parent) = std::path::Path::new(&args[3]).parent().and_then(|p| p.to_str()) else { return 2; };
+            let Ok(api) = args[6].parse::<u32>() else {
+                return 2;
+            };
+            if api < 26 {
+                return 2;
+            }
+            let Some(parent) = std::path::Path::new(&args[3])
+                .parent()
+                .and_then(|p| p.to_str())
+            else {
+                return 2;
+            };
             let rc = android_policy::command(&args[1..5], "permissions");
-            if rc != 0 { return rc; }
-            tar_source::verify_command(parent, &args[5], "keep",
-                &format!("android:{}:{}:{api}", args[1], args[2]), "ignore")
-        },
+            if rc != 0 {
+                return rc;
+            }
+            tar_source::verify_command(
+                parent,
+                &args[5],
+                "keep",
+                &format!("android:{}:{}:{api}", args[1], args[2]),
+                "ignore",
+            )
+        }
         Some("external-tree-check") => external_tree::command(&args[1..], false),
         Some("external-tree-clear") => external_tree::command(&args[1..], true),
         Some("external-policy-fused") => external_policy::fused_command(&args[1..]),
         Some("external-policy-repair") => external_policy::command(&args[1..]),
         Some("selinux-restore-external") => android_policy::command(&args[1..], "selinux-external"),
         Some("selinux-restore") => android_policy::command(&args[1..], "selinux"),
-        Some("restore-package-maps") => { let mut argv=vec!["speedscan".to_owned()];argv.extend_from_slice(args);let rc=restore_package_maps::command(&argv);if rc==125{3}else{rc} },
+        Some("restore-package-maps") => {
+            let mut argv = vec!["speedscan".to_owned()];
+            argv.extend_from_slice(args);
+            let rc = restore_package_maps::command(&argv);
+            if rc == 125 {
+                3
+            } else {
+                rc
+            }
+        }
         _ => 2,
     }
 }
 
-// Replace this process with the grouping shell, bound to its immediate owner.
-// The post-prctl check closes the owner-death race before exec. SIGKILL cannot
-// be swallowed by an inherited trap; no grouping code runs on setup failure.
-fn smb_group_shell(args: &[std::ffi::OsString]) -> i32 {
-    use std::os::unix::process::CommandExt;
+// The native SMB planner retains the old parent-lifetime guarantee.
+fn smb_group_plan(args: &[std::ffi::OsString]) -> i32 {
     use std::os::raw::c_ulong;
     unsafe extern "C" {
         fn getppid() -> i32;
         fn prctl(option: i32, a: c_ulong, b: c_ulong, c: c_ulong, d: c_ulong) -> i32;
     }
-    if args.len() < 2 { return 2; }
+    if args.len() != 4 {
+        return 2;
+    }
     let parent = unsafe { getppid() };
-    if parent <= 1 || unsafe { prctl(1, 9, 0, 0, 0) } != 0
-        || unsafe { getppid() } != parent {
-        eprintln!("smb-group-shell: owner lifetime guard failed");
+    if parent <= 1 || unsafe { prctl(1, 9, 0, 0, 0) } != 0 || unsafe { getppid() } != parent {
+        eprintln!("smb-group-plan: owner lifetime guard failed");
         return 125;
     }
-    let error = std::process::Command::new("/system/bin/sh")
-        .arg("-c").args(args).exec();
-    eprintln!("smb-group-shell: shell exec failed: {error}");
-    125
+    smb_groups::run(args)
 }
+
+pub(crate) const SPEEDSCAN_CAPABILITIES:&str=concat!(
+    "speedscan.backup_scope_single.v1 speedscan.stream_bench.v1 speedscan.flash_info.v1 speedscan.backup_prescan_plan.v1 speedscan.remote_maps.v1 speedscan.remaining_batch.v1 speedscan.changed_apps_plan.v1\n",
+    "speedscan.restore_package_maps.v1 speedscan.restore_summary.v1\n",
+    "speedscan.owned_bounded_run.v1 speedscan.facts_result.v1 speedscan.profile_finalize_stage.v1 speedscan.stream_entry_finish.v1 speedscan.stream_entry_finish_facts.v1 speedscan.smb_publisher.v1 speedscan.json_ops.v1 speedscan.profile_transform.v1 speedscan.profile_backup_map.v1 speedscan.bundle_audit_fields.v1 speedscan.app_permissions.android_policy.v2 speedscan.process_lease.v1 speedscan.process_lease_stop.v1 speedscan.backup_run_model.v1 speedscan.backup_plan_coverage.v1 speedscan.tar_source_manifest.v1 speedscan.restore_source_verify.v1 speedscan.debug_consolidate.v1 speedscan.payload_stats.v1 speedscan.restore_tree_audit_bytes.v1 speedscan.result_contract.v1 speedscan.remote_app_select.v1 speedscan.remote_orphan_plan.v1 speedscan.restore_tree_manifest_bytes.v1 speedscan.appdetails_seed_index_strict_meta.v1 speedscan.appdetails_seed_index.v1 speedscan.backup_prescan_exact_input_batch.v1 speedscan.tar_input_hardlink_type_safe.v1 speedscan.dir_size_tar_input_map.v1 speedscan.tree_pack_plan.v1 speedscan.restore_tree_verify.v1 speedscan.app_media_index.v1 speedscan.posix_recursive_scan.v1 speedscan.dir_size_map_workers.v1 speedscan.dir_size_map_nested_singlepass.v1 speedscan.dir_size_map_v2.v1 speedscan.dir_size_map_profiler.v1 speedscan.dir_size_map_workers8_cap.v1 speedscan.dir_size_map_workers24_cap.v1 speedscan.tsv_decimal_sum.v1 speedscan.entry_size_facts.v1 speedscan.changed_entry_facts.v1 speedscan.local_fastskip_join.v1 speedscan.local_fastskip_join_stats_v2.v1 speedscan.local_fastskip_presize_plan.v1 speedscan.local_fastskip_presize_plan_v2.v1 speedscan.local_fastskip_presize_plan_v3.v1 speedscan.local_fastskip_presize_plan_v4.v1 speedscan.local_fastskip_presize_bundle_v1.v1 speedscan.remote_fastskip_presize_bundle_v1.v1 speedscan.backup_entry_presence_map.v1 speedscan.payload_archive_set.v1 speedscan.dir_size_manifest.v1 speedscan.dir_size_worker_scanroots.v1 speedscan.dir_size_map_route_trie.v1 speedscan.dir_size_map_hint_schedule.v1 speedscan.remote_stream_local_read_plan.v1 speedscan.remote_stream_local_read_plan.v2 speedscan.remote_stream_local_read_final_plan.v1 speedscan.stream_entry_perf_resolver.v1 speedscan.stream_entry_perf_child_elapsed.v1 speedscan.stream_entry_post_body_semantics.v1 speedscan.argv_non_utf8_clean_fail.v1 speedscan.appdetails_bundle_audit.v1 speedscan.appdetails_bundle_audit_seedless_stage_cover.v1 speedscan.appdetails_bundle_audit_scoped_cover.v1 speedscan.appdetails_bundle_audit_seedless_taint.v1 speedscan.appdetails_bundle_audit_seed_expansion.v1 speedscan.appdetails_bundle_manifest.v1 speedscan.appdetails_health_batch.v1 speedscan.remote_manifest_plan.v1 speedscan.restore_payload_plan.v1 speedscan.manifest_diff_cache_index.v1 speedscan.manifest_diff_cache_index.v2 speedscan.selected_apps_map.v1 speedscan.appdetails_summary_map.v1 speedscan.appstate_match_map.v1 speedscan.appstate_match_canonical_v2.v1 speedscan.appstate_match_canonical_v3.v1 speedscan.appstate_match_canonical_v4.v1 speedscan.remote_orphan_candidates.v1 speedscan.restore_payload_plan_full.v1 speedscan.full_convergence_stage4.v1 speedscan.full_convergence_stage5.v1 speedscan.rust_convergence_source.v1 speedscan.full_convergence_stage3.v1\n",
+);
 
 pub(crate) fn run() {
     // Root supervisor and short-lived UI servers also need protection before
-    // tools.sh is loaded. Children inherit it; never weaken an existing -1000.
-    unsafe extern "C" { fn getuid() -> u32; }
+    // the controller starts. Children inherit it; never weaken an existing -1000.
+    unsafe extern "C" {
+        fn getuid() -> u32;
+    }
     if unsafe { getuid() } == 0 {
-        let score=std::path::Path::new("/proc/self/oom_score_adj");
-        if std::fs::read_to_string(score).ok().and_then(|s|s.trim().parse::<i32>().ok()).is_some_and(|v|v > -900) {
-            if let Err(e)=std::fs::write(score,b"-900\n") { eprintln!("OOM_PROTECT speedscan failed: {e}"); }
+        let score = std::path::Path::new("/proc/self/oom_score_adj");
+        if std::fs::read_to_string(score)
+            .ok()
+            .and_then(|s| s.trim().parse::<i32>().ok())
+            .is_some_and(|v| v > -900)
+        {
+            if let Err(e) = std::fs::write(score, b"-900\n") {
+                eprintln!("OOM_PROTECT speedscan failed: {e}");
+            }
         }
     }
     // Shell paths and $0 may contain arbitrary non-NUL bytes. Keep this exec
     // route byte-preserving; other commands retain their existing UTF-8 gate.
-    if crate::multicall::is_command("smb-group-shell") {
+    if crate::multicall::is_command("archive-zstd") {
         let raw: Vec<_> = crate::multicall::args_os().skip(2).collect();
-        std::process::exit(smb_group_shell(&raw));
+        std::process::exit(archive_pipeline::run(&raw));
+    }
+    if crate::multicall::is_command("bundle-plan") {
+        let raw: Vec<_> = crate::multicall::args_os().skip(2).collect();
+        std::process::exit(upload_ledger::bundle(&raw));
+    }
+    if crate::multicall::is_command("upload-index-plan") {
+        let raw: Vec<_> = crate::multicall::args_os().skip(2).collect();
+        std::process::exit(upload_ledger::index(&raw));
+    }
+    if crate::multicall::is_command("upload-before-media") {
+        let raw: Vec<_> = crate::multicall::args_os().skip(2).collect();
+        std::process::exit(upload_ledger::before_media(&raw));
+    }
+    if crate::multicall::is_command("upload-complete") {
+        let raw: Vec<_> = crate::multicall::args_os().skip(2).collect();
+        std::process::exit(upload_ledger::run(&raw));
+    }
+    if crate::multicall::is_command("smb-mkdir-plan") {
+        let raw: Vec<_> = crate::multicall::args_os().skip(2).collect();
+        std::process::exit(smb_groups::mkdir(&raw));
+    }
+    if crate::multicall::is_command("smb-group-plan") {
+        let raw: Vec<_> = crate::multicall::args_os().skip(2).collect();
+        std::process::exit(smb_group_plan(&raw));
     }
     let args: Vec<String> = argv_utf8_or_exit();
+    if matches!(
+        args.get(1).map(String::as_str),
+        Some("deploy" | "launch-current" | "console-recover")
+    ) {
+        applist_web::enter_storage_namespace();
+    }
     let rc = match args.get(1).map(|s| s.as_str()) {
         Some("file-transfer-metrics") => payload_stats::file_transfer_command(&args[2..]),
-        Some("capacity-pipe-setup") if args.len()==2 => live_query::configure_capacity_pipe(6),
-        Some("capacity-pipe-setup") if args.len()==3 && args[2]=="stdin" => live_query::configure_capacity_pipe(0),
+        Some("capacity-pipe-setup") if args.len() == 2 => live_query::configure_capacity_pipe(6),
+        Some("capacity-pipe-setup") if args.len() == 3 && args[2] == "stdin" => {
+            live_query::configure_capacity_pipe(0)
+        }
+        Some("progress-table") if args.len() == 3 => {
+            if let Ok(n @ 1..=4096) = args[2].parse::<usize>() {
+                let mut table = String::with_capacity((n + 1) * 3);
+                for i in 0..=n {
+                    table.push_str(&format!("{:03}", i * 100 / n));
+                }
+                println!("{table}");
+                0
+            } else {
+                2
+            }
+        }
+        Some("upload-progress") if args.len() == 6 => {
+            println!(
+                "{}",
+                speedbackup_native_rs::handoff::upload_progress(
+                    &args[2], &args[3], &args[4], &args[5]
+                )
+            );
+            0
+        }
+        Some("progress-ui") if args.len() == 5 => {
+            println!(
+                "{}",
+                speedbackup_native_rs::handoff::progress(&args[2], &args[3], &args[4])
+            );
+            0
+        }
+        Some("dav-sidecar") if args.len() == 3 => {
+            match speedbackup_native_rs::handoff::read_status(&args[2], true) {
+                Ok(line) => {
+                    println!("{line}");
+                    0
+                }
+                Err(_) => 1,
+            }
+        }
+        Some("progress-step") => progress_steps::command(&args[2..]),
         Some("live-query") => live_query::run(&args[2..]),
+        Some("restore-existing") if args.len() == 4 => pm_install::existing(&args[2], &args[3]),
+        Some("restore-report") if args.len() >= 4 => {
+            let fields: Vec<_> = args[3..].iter().map(String::as_str).collect();
+            if fields[0] == "verify" {
+                println!("{}", restore_report::verify(&fields[1..]));
+            } else {
+                println!("{}", restore_report::report(Path::new(&args[2]), &fields));
+            }
+            0
+        }
+        Some("restore-install") => {
+            if crate::pm_process::seal_inherited_fds().is_err() {
+                std::process::exit(2)
+            }
+            pm_install::install(&args[2..].iter().map(String::as_str).collect::<Vec<_>>());
+            0
+        }
+        Some("restore-worker") if matches!(args.len(), 3 | 4) => {
+            live_query::restore_worker(&args[2], args.get(3).map(String::as_str))
+        }
         Some("smb-publisher") => crate::smb_publisher::run(&args[2..]),
         Some("file-daemon") => crate::file_rpc::command(&args[2..]),
         Some("file-rpc-fresh-worker") => crate::file_rpc::fresh_worker(&args[2..]),
+        Some("startup-facts") if args.len() == 2 => {
+            // Never let the worker write to stdout. Publish a complete ordered frame.
+            let manager = std::thread::Builder::new()
+                .name("manager".into())
+                .spawn(restore_safety::manager_summary);
+            let (kind, model, date) =
+                device_flash::facts(std::path::Path::new("/sys"), std::path::Path::new("/proc"));
+            let summary = manager
+                .ok()
+                .and_then(|t| t.join().ok())
+                .unwrap_or_else(restore_safety::manager_summary);
+            println!("{kind}\t{model}\t{}\n{summary}", date.unwrap_or_default());
+            0
+        }
+        Some("device-startup") => device_startup::command(&args[2..]),
         Some("flash-info") => device_flash::run(&args[2..]),
         Some("ram-devinfo-read") => device_ram::reader(&args[2..]),
         Some("publish-file") => publish_file::run(&args[2..]),
-        Some("sync-entry-wrappers") => publish_file::sync_entry_wrappers(&args[2..]),
         Some("generated-list-owner") => publish_file::align_owner(&args[2..]),
         Some("stream-bench") => stream_bench::run(&args[2..]),
         Some("app-permissions") => android_policy::command(&args[2..], "permissions"),
         Some("app-owner") => android_policy::command(&args[2..], "owner"),
-        Some("selinux-restore-plan-group") => android_policy::command(&args[2..], "selinux-plan-group"),
-        Some("selinux-restore-generic-plan-group") => android_policy::command(&args[2..], "selinux-generic-plan-group"),
+        Some("selinux-restore-plan-group") => {
+            android_policy::command(&args[2..], "selinux-plan-group")
+        }
+        Some("selinux-restore-generic-plan-group") => {
+            android_policy::command(&args[2..], "selinux-generic-plan-group")
+        }
         Some("selinux-restore-external") => android_policy::command(&args[2..], "selinux-external"),
         Some("selinux-restore-group") => android_policy::command(&args[2..], "selinux-group"),
         Some("selinux-restore") => android_policy::command(&args[2..], "selinux"),
         Some("android-policy-probe") => android_policy::command(&args[2..], "probe"),
-        Some("selinux-external-stream") => android_policy::command(&args[2..],"external-stream"),
-        Some("external-tree-check") => external_tree::command(&args[2..],false),
+        Some("selinux-external-stream") => android_policy::command(&args[2..], "external-stream"),
+        Some("external-tree-check") => external_tree::command(&args[2..], false),
         Some("terminal-host") => terminal_host::run(&args[2..]),
         Some("proc-fd-no-termux") => proc_fd_no_termux(&args[2..]),
         Some("internal-tree-clear") => internal_tree::command(&args[2..]),
@@ -10545,13 +11821,17 @@ pub(crate) fn run() {
         Some("internal-tree-clear-frozen") => internal_tree::frozen_command(&args[2..]),
         Some("uid-frozen-check") => crate::procwait::verify_uid_frozen_command(&args[2..]),
         Some("uid-frozen-snapshot") => crate::procwait::snapshot_uid_frozen_command(&args[2..]),
-        Some("uid-frozen-continuity") => crate::procwait::verify_uid_frozen_continuity_command(&args[2..]),
+        Some("uid-frozen-continuity") => {
+            crate::procwait::verify_uid_frozen_continuity_command(&args[2..])
+        }
         Some("pkg-gone-check") => crate::procwait::verify_pkg_gone_command(&args[2..], false),
         Some("pkg-gone-if-gone") => crate::procwait::verify_pkg_gone_command(&args[2..], true),
-        Some("external-tree-clear") => external_tree::command(&args[2..],true),
+        Some("external-tree-clear") => external_tree::command(&args[2..], true),
         Some("external-policy-fused") => external_policy::fused_command(&args[2..]),
         Some("external-policy-repair") => external_policy::command(&args[2..]),
         Some("bounded-run") => command_lifecycle::bounded(&args[2..]),
+        Some("merge-debug-logs") => command_lifecycle::merge_logs(&args[2..]),
+        Some("native-facts") => command_lifecycle::facts_command(&args[2..]),
         Some("facts-result") => command_lifecycle::facts_result(&args[2..]),
         Some("cleanup-legacy-namespaces") => command_lifecycle::prune_legacy(&args[2..]),
         Some("lock-acquire") => restore_safety::lock(&args[2..], false),
@@ -10566,9 +11846,7 @@ pub(crate) fn run() {
             0
         }
         Some("--capabilities") | Some("capabilities") => {
-            println!("speedscan.backup_scope_single.v1 speedscan.stream_bench.v1 speedscan.flash_info.v1 speedscan.backup_prescan_plan.v1 speedscan.remote_maps.v1 speedscan.remaining_batch.v1 speedscan.changed_apps_plan.v1");
-            println!("speedscan.restore_package_maps.v1 speedscan.restore_summary.v1");
-            println!("speedscan.owned_bounded_run.v1 speedscan.facts_result.v1 speedscan.profile_finalize_stage.v1 speedscan.stream_entry_finish.v1 speedscan.stream_entry_finish_facts.v1 speedscan.smb_publisher.v1 speedscan.json_ops.v1 speedscan.profile_transform.v1 speedscan.profile_backup_map.v1 speedscan.bundle_audit_fields.v1 speedscan.app_permissions.android_policy.v2 speedscan.process_lease.v1 speedscan.process_lease_stop.v1 speedscan.backup_run_model.v1 speedscan.backup_plan_coverage.v1 speedscan.tar_source_manifest.v1 speedscan.restore_source_verify.v1 speedscan.debug_consolidate.v1 speedscan.payload_stats.v1 speedscan.restore_tree_audit_bytes.v1 speedscan.result_contract.v1 speedscan.remote_app_select.v1 speedscan.remote_orphan_plan.v1 speedscan.restore_tree_manifest_bytes.v1 speedscan.appdetails_seed_index_strict_meta.v1 speedscan.appdetails_seed_index.v1 speedscan.backup_prescan_exact_input_batch.v1 speedscan.tar_input_hardlink_type_safe.v1 speedscan.dir_size_tar_input_map.v1 speedscan.tree_pack_plan.v1 speedscan.restore_tree_verify.v1 speedscan.app_media_index.v1 speedscan.posix_recursive_scan.v1 speedscan.dir_size_map_workers.v1 speedscan.dir_size_map_nested_singlepass.v1 speedscan.dir_size_map_v2.v1 speedscan.dir_size_map_profiler.v1 speedscan.dir_size_map_workers8_cap.v1 speedscan.dir_size_map_workers24_cap.v1 speedscan.tsv_decimal_sum.v1 speedscan.entry_size_facts.v1 speedscan.changed_entry_facts.v1 speedscan.local_fastskip_join.v1 speedscan.local_fastskip_join_stats_v2.v1 speedscan.local_fastskip_presize_plan.v1 speedscan.local_fastskip_presize_plan_v2.v1 speedscan.local_fastskip_presize_plan_v3.v1 speedscan.local_fastskip_presize_plan_v4.v1 speedscan.local_fastskip_presize_bundle_v1.v1 speedscan.remote_fastskip_presize_bundle_v1.v1 speedscan.backup_entry_presence_map.v1 speedscan.payload_archive_set.v1 speedscan.dir_size_manifest.v1 speedscan.dir_size_worker_scanroots.v1 speedscan.dir_size_map_route_trie.v1 speedscan.dir_size_map_hint_schedule.v1 speedscan.remote_stream_local_read_plan.v1 speedscan.remote_stream_local_read_plan.v2 speedscan.remote_stream_local_read_final_plan.v1 speedscan.stream_entry_perf_resolver.v1 speedscan.stream_entry_perf_child_elapsed.v1 speedscan.stream_entry_post_body_semantics.v1 speedscan.argv_non_utf8_clean_fail.v1 speedscan.appdetails_bundle_audit.v1 speedscan.appdetails_bundle_audit_seedless_stage_cover.v1 speedscan.appdetails_bundle_audit_scoped_cover.v1 speedscan.appdetails_bundle_audit_seedless_taint.v1 speedscan.appdetails_bundle_audit_seed_expansion.v1 speedscan.appdetails_bundle_manifest.v1 speedscan.appdetails_health_batch.v1 speedscan.remote_manifest_plan.v1 speedscan.restore_payload_plan.v1 speedscan.manifest_diff_cache_index.v1 speedscan.manifest_diff_cache_index.v2 speedscan.selected_apps_map.v1 speedscan.appdetails_summary_map.v1 speedscan.appstate_match_map.v1 speedscan.appstate_match_canonical_v2.v1 speedscan.appstate_match_canonical_v3.v1 speedscan.appstate_match_canonical_v4.v1 speedscan.remote_orphan_candidates.v1 speedscan.restore_payload_plan_full.v1 speedscan.full_convergence_stage4.v1 speedscan.full_convergence_stage5.v1 speedscan.rust_convergence_source.v1 speedscan.full_convergence_stage3.v1");
+            print!("{SPEEDSCAN_CAPABILITIES}");
             0
         }
         Some("conf") => runtime_conf::command(&args[2..]),
@@ -10576,6 +11854,9 @@ pub(crate) fn run() {
         Some("schedule") => schedule::command(&args[2..]),
         Some("remote-probe") => remote_probe::command(&args[2..]),
         Some("smb-scan") => tcp_scan::command(&args[2..]),
+        Some("remote-inventory") => remote_inventory::run(&args[2..]),
+        Some("remote-link") => remote_link::run(&args[2..]),
+        Some("smb-runtime") => smb_runtime::run(&args[2..]),
         Some("remote-control") => remote_control::command(&args[2..]),
         Some("operation-result") => operation_result::run(&args[2..]),
         Some("startup-diagnostics") => crash_diagnostics::startup_command(&args[2..]),
@@ -10588,24 +11869,40 @@ pub(crate) fn run() {
             .parse::<u64>()
             .map(tar_source::check_restore_stream_size)
             .unwrap_or(1),
-        Some("check-stream-size") if args.len() == 3 => {
-            match (args[2].parse::<u64>(), std::io::copy(&mut std::io::stdin().lock(), &mut std::io::stdout().lock())) {
-                (Ok(expected), Ok(actual)) if expected == actual => 0,
-                (Ok(expected), Ok(actual)) => { eprintln!("stream length mismatch: expected={expected} actual={actual}"); 75 },
-                _ => 1,
-            }
-        },
         Some("remote-resolve") => applist_web::lan_discovery::resolve_command(&args[2..]),
-        Some("discovery-broker") => applist_web::lan_discovery::discovery_broker::command(&args[2..]),
+        Some("discovery-broker") => {
+            applist_web::lan_discovery::discovery_broker::command(&args[2..])
+        }
         Some("remote-discovery") => applist_web::lan_discovery::discovery_command(&args[2..]),
         Some("applist-web") => applist_web::run(&args[2..]),
         Some("restore-catalog") => restore_catalog::run(&args[2..]),
         Some("selection-web") => applist_web::selection(&args[2..]),
-        Some("console-recover") => { let mut v=vec!["recover".to_string()];v.extend_from_slice(&args[2..]);applist_web::console(&v) },
-        Some("console-start") => { let mut v=vec!["start".to_string()];v.extend_from_slice(&args[2..]);applist_web::console(&v) },
-        Some("console-view-status") if args.len()==2 => applist_web::console(&["view-status".to_string()]),
-        Some("console-result") => { let mut v=vec!["result".to_string()];v.extend_from_slice(&args[2..]);applist_web::console(&v) },
-        Some("console-service") => { let mut v=vec!["service".to_string()];v.extend_from_slice(&args[2..]);applist_web::console(&v) },
+        Some("console-recover") => {
+            let mut v = vec!["recover".to_string()];
+            v.extend_from_slice(&args[2..]);
+            applist_web::console(&v)
+        }
+        Some("deploy") => applist_web::deploy(&args[2..], false),
+        Some("update-lease") => applist_web::deploy(&args[2..], true),
+        Some("launch-current") => applist_web::launch_current(&args[2..]),
+        Some("console-start") => {
+            let mut v = vec!["start".to_string()];
+            v.extend_from_slice(&args[2..]);
+            applist_web::console(&v)
+        }
+        Some("console-view-status") if args.len() == 2 => {
+            applist_web::console(&["view-status".to_string()])
+        }
+        Some("console-result") => {
+            let mut v = vec!["result".to_string()];
+            v.extend_from_slice(&args[2..]);
+            applist_web::console(&v)
+        }
+        Some("console-service") => {
+            let mut v = vec!["service".to_string()];
+            v.extend_from_slice(&args[2..]);
+            applist_web::console(&v)
+        }
         Some("appearance-import") => applist_web::import_appearance(&args[2..]),
         Some("language-reload") => applist_web::language_reload(&args[2..]),
         Some("opencc") => opencc::run_cli(&args[2..]),
@@ -10613,20 +11910,36 @@ pub(crate) fn run() {
         Some("speedtest-web") => applist_web::speedtest(&args[2..]),
         Some("web-focus-origin") => applist_web::focus_origin(&args[2..]),
         Some("web-origin-prepare") => applist_web::prepare_origin(&args[2..]),
+        Some("ui-rgb") => crate::native_ui::display(&args[2..]),
+        Some("ui-ask") => crate::native_ui::ask(&args[2..]),
+        Some("android-settings") => crate::android_settings::run(&args[2..]),
+        Some("install-facts") => crate::install_facts::run(&args[2..]),
+        Some("app-active") => crate::unixsock::foreground(&args[2..]),
+        Some("ui-notify") => crate::native_ui::notify(&args[2..]),
+        Some("dex-client") => crate::dex_client::run(&args[2..]),
+        Some("diagnostic-versions") => crate::tool_diagnostics::versions(&args[2..]),
+        Some("applist-missing") if args.len() == 3 => crate::applist::missing_command(&args[2]),
         Some("applist-merge") => crate::applist::run(&args[2..]),
+        Some("applist-filter-installed") => crate::applist::filter_installed_command(&args[2..]),
         Some("dir-size") if args.len() >= 3 => cmd_dir_size(&args[2]),
-        Some("dir-size-map") if args.len() >= 3 => cmd_dir_size_map(&args[2]),
-        Some("dir-size-manifest") if args.len() >= 9 => cmd_dir_size_manifest(&args),
-        Some("smb-entries" | "smb-plan" | "smb-list" | "smb-snapshot" | "upload-map" | "remote-list-filter" | "upload-dirs" | "changed-apps-plan") => {
-            match remote_maps::run(&args[1..]) { Ok(()) => 0, Err(error) => { eprintln!("speedscan: remote facts rejected: {error}"); 3 } }
+        Some("dir-size-map") if args.len() >= 3 => {
+            cmd_dir_size_map(&mut ScanIo::cli(&mut io::stdout()), &args[2])
         }
+        Some("dir-size-manifest") if args.len() >= 9 => {
+            cmd_dir_size_manifest(&mut ScanIo::cli(&mut io::stdout()), &args)
+        }
+        Some(
+            "smb-entries" | "smb-plan" | "smb-list" | "smb-snapshot" | "upload-map"
+            | "remote-list-filter" | "changed-apps-plan" | "stream-app-dirs",
+        ) => match remote_maps::run(&args[1..]) {
+            Ok(()) => 0,
+            Err(error) => {
+                eprintln!("speedscan: remote facts rejected: {error}");
+                3
+            }
+        },
         Some("tsv-decimal-sum") if args.len() >= 4 => cmd_tsv_decimal_sum(&args[2], &args[3]),
         Some("file-list") if args.len() >= 3 => cmd_file_list(&args[2]),
-        Some("list-total-size") if args.len() >= 3 => cmd_list_total_size(&args[2]),
-        Some("batch-stat") if args.len() >= 3 => cmd_batch_stat(&args[2]),
-        Some("batch-exists") if args.len() >= 3 => cmd_batch_exists(&args[2]),
-        Some("batch-chmod") if args.len() >= 4 => cmd_batch_chmod(&args[2], &args[3]),
-
         Some("has-files") if args.len() >= 3 => cmd_has_files(&args[2]),
         Some("manifest") if args.len() >= 4 => write_manifest(&args[2], &args[3]),
         Some("scan-summary") if args.len() >= 3 => {
@@ -10640,40 +11953,80 @@ pub(crate) fn run() {
         Some("restore-facts") if args.len() >= 3 => {
             cmd_facts(&args[2], args.get(3).map(|s| s.as_str()))
         }
-        Some("appdetails-index") if args.len() >= 4 => cmd_appdetails_index(
-            &args[2],
-            &args[3],
-            args.get(4).map(|s| s.as_str()),
-            args.get(5).map(|s| s.as_str()),
-            None,
-        ),
-        Some("appdetails-paths") if args.len() == 7 && matches!(args[6].as_str(), "0" | "1") => cmd_appdetails_index(
-            &args[2], &args[3], Some(&args[4]), Some(&args[5]), Some(args[6] == "1"),
-        ),
+        Some("appdetails-paths") if args.len() == 7 && matches!(args[6].as_str(), "0" | "1") => {
+            cmd_appdetails_index(
+                &args[2],
+                &args[3],
+                Some(&args[4]),
+                Some(&args[5]),
+                Some(args[6] == "1"),
+            )
+        }
         Some("file-size-human-batch") if args.len() >= 3 => cmd_file_size_human_batch(&args[2..]),
-        Some("file-list-abs-filter") if args.len() >= 5 => cmd_file_list_abs_filter(
-            &args[2],
-            &args[3],
-            &args[4],
-            args.get(5).map(|s| s.as_str()),
-        ),
+        Some(
+            "webdav-plan"
+            | "webdav-plan-batched"
+            | "webdav-batch-actions"
+            | "webdav-check-batch"
+            | "webdav-wifi-plan"
+            | "webdav-wifi-confirm",
+        ) => match webdav_plan::run(&args[1..]) {
+            Ok(()) => 0,
+            Err(e) => {
+                eprintln!("WebDAV plan rejected: {e}");
+                3
+            }
+        },
+        Some(cmd) if shell_helpers::handles(cmd) => shell_helpers::run(&args[1..]),
+        Some("guard-pause") => crate::cgfreezer::guard_pause::run(&args[2..]),
+        Some("guard-quiesce") => remote_ops::quiesce(&args[2..]),
+        Some("telephony-dex") => remote_ops::telephony(&args[2..]),
+        Some("remote-ops") => remote_ops::run(&args[2..]),
+        Some(cmd) if remote_ops::handles(cmd) => remote_ops::run(&args[1..]),
+        Some(cmd) if remote_helpers::handles(cmd) => remote_helpers::run(&args[1..]),
+        Some(cmd) if backup_helpers::handles(cmd) => backup_helpers::run(&args[1..]),
+        Some(cmd) if restore_helpers::handles(cmd) => restore_helpers::run(&args[1..]),
+        Some(cmd) if process_helpers::handles(cmd) => process_helpers::run(&args[1..]),
+        Some("upload-targets") => upload_targets::run(&args[2..]),
         Some("selected-list") if args.len() >= 6 => {
             cmd_selected_list(&args[2], &args[3], &args[4], &args[5])
         }
         Some("apk-size-map") if args.len() >= 4 => cmd_apk_size_map(&args[2], &args[3]),
-        Some("backup-prescan-exact-input") if args.len() >= 7 => {
-            cmd_backup_prescan_exact_input(&args[2], &args[3], &args[4], &args[5], &args[6], None)
-        }
+        Some("backup-prescan-exact-input") if args.len() >= 7 => cmd_backup_prescan_exact_input(
+            &args[2],
+            &args[3],
+            &args[4],
+            &args[5],
+            &args[6],
+            None,
+            &mut std::io::stdout().lock(),
+        ),
         Some("backup-prescan-plan") if args.len() == 7 || args.len() == 9 => {
             let root = Path::new(&args[3]);
             let plan = if args.len() == 9 {
-                prescan_rows::generate_with_policy(&args[2], root, args[6] == "true", Some((&args[7], &args[8])))
+                prescan_rows::generate_with_policy(
+                    &args[2],
+                    root,
+                    args[6] == "true",
+                    Some((&args[7], &args[8])),
+                )
             } else {
                 prescan_rows::generate(&args[2], root, args[6] == "true")
             };
             match plan {
-                Ok(plan) => cmd_backup_prescan_exact_input("in-memory", "in-memory", &root.join(".pkg_apk_paths").to_string_lossy(), &args[4], &args[5], Some(plan)),
-                Err(error) => { eprintln!("speedscan: prescan plan rejected: {error}"); 3 }
+                Ok(plan) => cmd_backup_prescan_exact_input(
+                    "in-memory",
+                    "in-memory",
+                    &root.join(".pkg_apk_paths").to_string_lossy(),
+                    &args[4],
+                    &args[5],
+                    Some(plan),
+                    &mut std::io::stdout().lock(),
+                ),
+                Err(error) => {
+                    eprintln!("speedscan: prescan plan rejected: {error}");
+                    3
+                }
             }
         }
         Some("backup-prescan-summary") if args.len() >= 10 => {
@@ -10691,19 +12044,24 @@ pub(crate) fn run() {
         Some("backup-root-index") if args.len() >= 4 => {
             cmd_backup_root_index(&args[2], &args[3], args.get(4).map(|s| s.as_str()))
         }
-        Some("storage-summary") if args.len() >= 3 => {
-            cmd_storage_summary(&args[2], args.get(3).map(String::as_str) == Some("--capacity-only"))
-        }
-        Some("checksum-list") if args.len() >= 4 => cmd_checksum_list(&args[2], &args[3]),
+        Some("backup-storage") => backup_storage::command(&args[2..]),
+        Some("storage-display") => storage_display(&args[2..]),
+        Some("storage-summary") if args.len() >= 3 => cmd_storage_summary(
+            &args[2],
+            args.get(3).map(String::as_str) == Some("--capacity-only"),
+        ),
         Some("manifest-verify") if args.len() >= 4 => {
             cmd_manifest_verify(&args[2], &args[3], false)
         }
+        Some("run-scope") => run_scope::command(&args[2..]),
         Some("run-tmpdir-facts") if args.len() >= 4 => {
             cmd_run_tmpdir_facts(&args[2], &args[3], args.get(4).map(|s| s.as_str()))
         }
         Some("zst-file-facts") if args.len() >= 3 => cmd_zst_file_facts(&args[2]),
         Some("resolve-real-mount") if args.len() >= 3 => cmd_resolve_real_mount(&args[2]),
-        Some("check-json-batch-list") if args.len() == 4 => cmd_check_json_batch_list(&args[2], Some(&args[3])),
+        Some("check-json-batch-list") if args.len() == 4 => {
+            cmd_check_json_batch_list(&args[2], Some(&args[3]))
+        }
         Some("check-json-batch") if args.len() >= 3 => {
             cmd_check_json_batch(&args[2], args.get(3).map(|s| s.as_str()))
         }
@@ -10730,21 +12088,23 @@ pub(crate) fn run() {
         }
         Some("local-fastskip-join") if args.len() >= 14 => cmd_local_fastskip_join(&args),
         Some("local-fastskip-presize-bundle-v1") if args.len() >= 22 => {
-            cmd_local_fastskip_presize_bundle_v1(&args)
+            cmd_local_fastskip_presize_bundle_v1(&mut ScanIo::cli(&mut io::stdout()), &args)
         }
         Some("remote-fastskip-presize-bundle-v1") if args.len() >= 23 => {
-            cmd_remote_fastskip_presize_bundle_v1(&args)
+            cmd_remote_fastskip_presize_bundle_v1(&mut ScanIo::cli(&mut io::stdout()), &args)
         }
         Some("local-fastskip-presize-plan-v4") if args.len() >= 18 => {
-            cmd_local_fastskip_presize_plan_v4(&args)
+            cmd_local_fastskip_presize_plan_v4(&mut ScanIo::cli(&mut io::stdout()), &args)
         }
         Some("local-fastskip-presize-plan") if args.len() >= 16 => {
-            cmd_local_fastskip_presize_plan(&args)
+            cmd_local_fastskip_presize_plan(&mut ScanIo::cli(&mut io::stdout()), &args)
         }
         Some("backup-entry-presence-map") if args.len() >= 8 => {
-            cmd_backup_entry_presence_map(&args)
+            cmd_backup_entry_presence_map(&mut ScanIo::cli(&mut io::stdout()), &args)
         }
-        Some("payload-archive-set") if args.len() >= 4 => cmd_payload_archive_set(&args),
+        Some("payload-archive-set") if args.len() >= 4 => {
+            cmd_payload_archive_set(&mut ScanIo::cli(&mut io::stdout()), &args)
+        }
         Some("remote-stream-local-read-plan") if args.len() >= 9 => {
             cmd_remote_stream_local_read_plan(&args)
         }
@@ -10752,7 +12112,7 @@ pub(crate) fn run() {
             cmd_remote_stream_local_read_plan_v2(&args)
         }
         Some("remote-stream-local-read-final-plan") if args.len() >= 10 => {
-            cmd_remote_stream_local_read_final_plan(&args)
+            cmd_remote_stream_local_read_final_plan(&mut ScanIo::cli(&mut io::stdout()), &args)
         }
         Some("stream-entry-perf-stage") if args.len() >= 13 => cmd_stream_entry_perf_stage(&args),
         Some("stream-entry-finish") => cmd_stream_entry_finish(&args),
@@ -10776,58 +12136,130 @@ pub(crate) fn run() {
             args.get(5).map(|s| s.as_str()),
             args.get(6).map(|s| s.as_str()).unwrap_or("-"),
         ),
-        Some("selected-apps-map") if args.len() >= 5 => cmd_selected_apps_map(&args),
+        Some("selected-apps-map") if args.len() >= 5 => {
+            cmd_selected_apps_map(&mut ScanIo::cli(&mut io::stdout()), &args)
+        }
         Some("backup-update-plan") => profile::backup_update_plan(&args[2..]),
         Some("media-entry-plan") if args.len() == 4 => media_entry_plan(&args[2], &args[3]),
-        Some("media-selected-plan") if args.len() == 6 => media_selected_plan(&args[2], &args[3], &args[4], &args[5]),
+        Some("media-selected-plan") if args.len() == 6 => {
+            media_selected_plan(&args[2], &args[3], &args[4], &args[5])
+        }
         Some("restore-ssaid-state") if args.len() == 8 => profile::restore_ssaid_state(&args[2..]),
-        Some("restore-ssaid-plan") if args.len() == 4 => profile::restore_ssaid_plan(&args[2], &args[3]),
+        Some("restore-ssaid-plan") if args.len() == 4 => {
+            profile::restore_ssaid_plan(&args[2], &args[3])
+        }
         Some("restore-ssaid-batch") if args.len() == 3 => profile::restore_ssaid_batch(&args[2]),
         Some("json") => profile::json_run(&args),
-        Some("payload-presence" | "frame-stream" | "resume-receipt" | "resume-match" | "resume-payloads" | "webdav-upload-stats") => workflow::run(&args),
+        Some(
+            "resume-scope"
+            | "apk-prefetch"
+            | "restore-stream-query"
+            | "restore-dispatch"
+            | "restore-admit"
+            | "payload-presence"
+            | "frame-stream"
+            | "resume-receipt"
+            | "resume-match"
+            | "resume-payloads",
+        ) => workflow::run(&args),
         Some("profile") => profile::run(&args),
-        Some("appdetails-summary-map") if args.len() >= 4 => cmd_appdetails_summary_map(&args),
-        Some("appstate-match-map") if args.len() >= 5 => cmd_appstate_match_map(&args),
+        Some("restore-metadata-batch") if args.len() == 4 => {
+            profile::restore_metadata_batch_command(Path::new(&args[2]), Path::new(&args[3]))
+        }
+        Some("appdetails-summary-map") if args.len() >= 4 => {
+            cmd_appdetails_summary_map(&mut ScanIo::cli(&mut io::stdout()), &args)
+        }
+        Some("appstate-match-map") if args.len() >= 5 => {
+            cmd_appstate_match_map(&mut ScanIo::cli(&mut io::stdout()), &args)
+        }
         Some("appdetails-bundle-audit") if args.len() >= 8 => cmd_appdetails_bundle_audit(&args),
         Some("appdetails-health-batch") if args.len() >= 5 => cmd_appdetails_health_batch(&args),
         Some("appdetails-bundle-manifest") if args.len() >= 4 => {
             cmd_appdetails_bundle_manifest(&args)
         }
         Some("appdetails-seed-index") if args.len() >= 5 => cmd_appdetails_seed_index(&args),
-        Some("tar-source-manifest") if args.len() == 4 => tar_source::capture_command(&args[2], &args[3], false),
-        Some("tar-source-gated") if args.len() == 4 => tar_source::capture_command(&args[2], &args[3], true),
-        Some("restore-zstd-source") if args.len() == 5 => {
-            tar_source::decode_gated_command(&args[2], &args[3], &args[4])
-        },
+        Some("tar-source-manifest") if args.len() == 4 => {
+            tar_source::capture_command(&args[2], &args[3], false)
+        }
+        Some("tar-source-gated") if args.len() == 4 => {
+            tar_source::capture_command(&args[2], &args[3], true)
+        }
+        Some("restore-zstd-source" | "restore-zstd-manifest") if args.len() == 5 => {
+            tar_source::decode_command(
+                &args[2],
+                &args[3],
+                &args[4],
+                args[1] == "restore-zstd-source",
+            )
+        }
         Some("restore-source-verify") if args.len() == 7 => {
             tar_source::verify_command(&args[2], &args[3], &args[4], &args[5], &args[6])
         }
         Some("restore-package-maps") => restore_package_maps::command(&args),
         Some("debug-consolidate-v1") if args.len() == 3 => debug_consolidate::command(&args[2]),
+        Some("archive-params") => archive_pipeline::parameters(&args[2..]),
+        Some("backup-worker-plan" | "backup-worker-prepare" | "backup-worker-collect") => {
+            backup_pool::run(&args[1..])
+        }
+        Some("archive-receipts") => archive_receipts::run(&args[2..]),
         Some("backup-run-summary") => backup_run::command(&args),
         Some("payload-stats" | "payload-metrics") => payload_stats::command(&args),
         Some("restore-tree-audit-bytes") if args.len() == 4 => {
             restore_manifest::unix::audit(&args[2], &args[3])
         }
         Some("appdetails-empty-bundle") if args.len() == 3 => {
-            match orphan_plan::empty_bundle(Path::new(&args[2])) { Ok(true) => 0, _ => 1 }
-        },
-        Some("local-backup-target-key") if args.len()==3 => {
-            let key=remote_health::target_key(Path::new(&args[2]));
-            if key.len()!=64{4}else{println!("{key}");0}
-        },
-        Some("local-backup-plan" | "local-backup-prepare" | "local-backup-bundles" | "local-backup-commit" | "local-backup-recover" | "local-backup-guard") => {
+            match orphan_plan::empty_bundle(Path::new(&args[2])) {
+                Ok(true) => 0,
+                _ => 1,
+            }
+        }
+        Some("local-backup-target-key") if args.len() == 3 => {
+            let key = remote_health::target_key(Path::new(&args[2]));
+            if key.len() != 64 {
+                4
+            } else {
+                println!("{key}");
+                0
+            }
+        }
+        Some(
+            "local-backup-plan"
+            | "local-backup-prepare"
+            | "local-backup-bundles"
+            | "local-backup-commit"
+            | "local-backup-recover"
+            | "local-backup-guard",
+        ) => {
             let end = match (args[1].as_str(), &args[2..]) {
-                ("local-backup-plan", [root, work]) => local_backup_manage::plan(Path::new(root),Path::new(work)),
-                ("local-backup-prepare", [work]) => local_backup_manage::prepare_lists(Path::new(work)),
-                ("local-backup-bundles", [work,zstd]) => local_bundle::prepare(Path::new(work),Path::new(zstd)),
+                ("local-backup-plan", [root, work]) => {
+                    local_backup_manage::plan(Path::new(root), Path::new(work))
+                }
+                ("local-backup-prepare", [work]) => {
+                    local_backup_manage::prepare_lists(Path::new(work))
+                }
+                ("local-backup-bundles", [work, zstd]) => {
+                    local_bundle::prepare(Path::new(work), Path::new(zstd))
+                }
                 ("local-backup-commit", [work]) => local_backup_manage::commit(Path::new(work)),
-                ("local-backup-guard", [store,scopes @ ..]) => local_backup_manage::guard(Path::new(store),scopes),
+                ("local-backup-guard", [store, scopes @ ..]) => {
+                    local_backup_manage::guard(Path::new(store), scopes)
+                }
                 ("local-backup-recover", [store]) => local_backup_manage::recover(Path::new(store)),
-                _=>Err(std::io::Error::other("invalid local backup management arguments")),
+                _ => Err(std::io::Error::other(
+                    "invalid local backup management arguments",
+                )),
             };
-            match end{Ok(())=>0,Err(e)=>{eprintln!("{}: {e}",args[1]);4}}
-        },
+            match end {
+                Ok(()) => 0,
+                Err(e) => {
+                    eprintln!("{}: {e}", args[1]);
+                    4
+                }
+            }
+        }
+        Some("remote-orphan-bundle") if args.len() == 5 => {
+            i32::from(orphan_plan::bundle_command(&args[2], &args[3], &args[4]).is_err())
+        }
         Some("remote-orphan-plan" | "remote-app-delete-plan") => cmd_remote_orphan_plan(&args),
         Some("remote-app-select") if args.len() == 5 => {
             let result = (|| -> std::io::Result<()> {
@@ -10836,28 +12268,103 @@ pub(crate) fn run() {
                 let selected = orphan_plan::select_rows(&rows, &selection)?;
                 fs::write(&args[4], selected)
             })();
-            match result { Ok(()) => 0, Err(e) => { eprintln!("REMOTE_APP_SELECT FAIL {e}"); 4 } }
-        },
+            match result {
+                Ok(()) => 0,
+                Err(e) => {
+                    eprintln!("REMOTE_APP_SELECT FAIL {e}");
+                    4
+                }
+            }
+        }
         Some("remote-manifest-plan") if args.len() >= 6 => cmd_remote_manifest_plan(&args),
         Some("restore-summary") => restore_summary::command(&args[2..]),
-        Some("restore-post-install-refresh") => restore_facts_ops::cmd_post_install_refresh(&args[2..]),
+        Some("restore-inventory") => restore_package_maps::inventory::command(&args[2..]),
+        Some("restore-post-install-refresh") => {
+            restore_facts_ops::cmd_post_install_refresh(&args[2..])
+        }
         Some("restore-package-compare") => restore_facts_ops::cmd_package_compare(&args[2..]),
-        Some("restore-payload-plan") if args.len() >= 5 => cmd_restore_payload_plan(&args),
+        Some("restore-payload-plan") if args.len() == 5 => cmd_restore_payload_plan(&args),
         Some("manifest-diff-cache-index") if args.len() >= 9 => {
-            cmd_manifest_diff_cache_index(&args)
+            cmd_manifest_diff_cache_index(&mut ScanIo::cli(&mut io::stdout()), &args)
         }
         _ => {
             usage();
             2
         }
     };
-    std::process::exit(if rc == 0 && COMMAND_IO_FAILED.load(Ordering::Relaxed) { 1 } else { rc })
+    std::process::exit(
+        if rc == 0 && (COMMAND_IO_FAILED.get() || crate::output_status(0) != 0) {
+            1
+        } else {
+            rc
+        },
+    )
 }
 
 #[cfg(test)]
-#[path = "../audit_tests.rs"]
+#[path = "../runtime/audit_tests.rs"]
 mod audit_tests;
 
 #[cfg(test)]
-#[path = "../convergence_tests.rs"]
+#[path = "../runtime/convergence_tests.rs"]
 mod convergence_tests;
+
+#[path = "../storage/backup_storage.rs"]
+mod backup_storage;
+fn storage_summary(path: &str, df: &str) -> String {
+    use speedbackup_native_rs::display_size::binary;
+    let (mut fs_type, _, _) = mountinfo_lookup_rs(path);
+    let stats = storage_capacity(path)
+        .map(|(total, used, avail, pct)| {
+            format!(
+                "總共:{}已用:{}剩餘:{}使用率:{pct}%",
+                binary(total as f64),
+                binary(used as f64),
+                binary(avail as f64)
+            )
+        })
+        .ok()
+        .or_else(|| shell_helpers::df_parse("summary", df).ok().flatten())
+        .unwrap_or_else(|| "總共:未知已用:未知剩餘:未知使用率:未知".into());
+    if fs_type.is_empty() || fs_type == "unknown" {
+        fs_type = applist_web::bounded_output(
+            std::process::Command::new("/system/bin/df")
+                .arg("-T")
+                .arg(path),
+            3,
+        )
+        .ok()
+        .and_then(|(_, raw)| shell_helpers::df_parse("fstype", &raw).ok().flatten())
+        .unwrap_or_else(|| "未知".into())
+    }
+    applist_web::terminal_text(&format!("{stats}檔案系統:{fs_type}"))
+}
+fn storage_suffix(path: &str, cached: &str, label: &str) -> String {
+    use speedbackup_native_rs::display_size::binary;
+    let render = applist_web::terminal_text;
+    let occ = if cached.is_empty() {
+        storage_capacity(path)
+            .map(|(_, _, n, pct)| format!("{} {pct}%", binary(n as f64)))
+            .unwrap_or_default()
+    } else {
+        cached.to_owned()
+    };
+    let text = match occ.rsplit_once(' ') {
+        Some((bytes, pct)) if !bytes.is_empty() && pct.ends_with('%') => {
+            format!("剩餘:{bytes}使用率:{pct}")
+        }
+        _ => "剩餘:未知使用率:未知".to_owned(),
+    };
+    format!(" {label}{}", render(&text))
+}
+fn storage_display(args: &[String]) -> i32 {
+    let [mode, path, more @ ..] = args else {
+        return 2;
+    };
+    let output = match (mode.as_str(), more) {
+        ("summary", [df]) => storage_summary(path, df),
+        ("suffix", [cached, label]) => storage_suffix(path, cached, label),
+        _ => return 2,
+    };
+    i32::from(writeln!(io::stdout().lock(), "{output}").is_err())
+}

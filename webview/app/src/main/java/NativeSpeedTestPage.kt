@@ -102,7 +102,8 @@ internal class NativeSpeedTestPage(private val session: NativeSession) : NativeP
         if (!session.finished) {
             close()
             confirmLeave = false
-            session.finish(session.api.post("cancel", ""), returning = true)
+            val reply = session.api.post("cancel", "")
+            session.finish(if (reply.trim() == "closed") "" else reply, returning = true)
         }
     }
 

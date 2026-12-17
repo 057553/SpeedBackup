@@ -22,6 +22,7 @@ final class LegacyDeveloperPolicyRecovery {
         java.io.FileDescriptor fd = android.system.Os.open(DIR.getPath(), android.system.OsConstants.O_RDONLY, 0);
         try { android.system.Os.fsync(fd); } finally { android.system.Os.close(fd); }
     }
+    interface WorkAction { void run(String cp, File work) throws Exception; }
     private static final class Session implements AutoCloseable {
         final int user;
         final Object service;
@@ -49,19 +50,64 @@ final class LegacyDeveloperPolicyRecovery {
             String cp=System.getenv("CLASSPATH");
             if(cp==null||cp.isEmpty())throw new IOException("classpath missing");
             // Reuse uidexec's checked identity transition. No shell and no verifier data edits.
-            File work=safe(new File("/data/local/tmp/speedbackup-policy-"+provider.uid));
-            if(!work.isDirectory()&&!work.mkdir())throw new IOException("work");
-            android.system.StructStat st=android.system.Os.lstat(work.getPath());
-            if(st.st_uid!=0&&st.st_uid!=provider.uid)throw new IOException("work owner");
-            android.system.Os.chown(work.getPath(),provider.uid,provider.uid);
-            android.system.Os.chmod(work.getPath(),0700);
+            withWorkspace(cp, provider.uid, (reader, work) ->
+                    invokeWriter(provider, nativePath, reader, work, expected, target));
+        }
+        static void withWorkspace(String cp, int uid, WorkAction action) throws Exception {
+            // The verifier cannot traverse /data/adb or our private deployment.
+            // Leave the journal and lock there. Stage only a read-only DEX and
+            // the verifier's empty private work directory for this invocation.
+            File base=safe(new File("/data/local"));
+            android.system.StructStat parent=android.system.Os.lstat(base.getPath());
+            if(parent.st_uid!=0 || (parent.st_mode&0022)!=0 || (parent.st_mode&1)==0)throw new IOException("unsafe work parent");
+            File container=new File(base,".sb-policy-"+UUID.randomUUID());
+            android.system.Os.mkdir(container.getPath(),0700);
+            File work=new File(container,"work");
+            File dex=new File(container,"reader.dex");
+            try {
+                FileDescriptor source=android.system.Os.open(cp, android.system.OsConstants.O_RDONLY
+                        | android.system.OsConstants.O_NONBLOCK | android.system.OsConstants.O_NOFOLLOW, 0);
+                try {
+                    android.system.StructStat st=android.system.Os.fstat(source);
+                    if(st.st_uid!=0 || (st.st_mode&0022)!=0 || !android.system.OsConstants.S_ISREG(st.st_mode)
+                            || st.st_size<=0 || st.st_size>64L*1024*1024)throw new IOException("unsafe classpath");
+                    try(InputStream input=new FileInputStream(source)) {
+                        if(Files.copy(input,dex.toPath())!=st.st_size)throw new IOException("classpath size");
+                    }
+                } finally { android.system.Os.close(source); }
+                android.system.Os.chmod(dex.getPath(),0444);
+                android.system.Os.mkdir(work.getPath(),0700);
+                android.system.Os.chmod(container.getPath(),0711);
+                android.system.Os.chown(work.getPath(),uid,uid);
+                action.run(dex.getPath(),work);
+            } finally {
+                // Never recursively delete a verifier-controlled tree.
+                new File(work,"tmp").delete();
+                work.delete();
+                dex.delete();
+                if (!container.delete() && container.exists()) {
+                    DiagnosticLog.write("developer_policy.log",
+                            "POLICY_WORKSPACE_RETAINED path=" + container.getPath());
+                }
+            }
+        }
+        void invokeWriter(android.content.pm.ApplicationInfo provider,String nativePath,String cp,
+                          File work,int expected,int target) throws Exception {
+            FileDescriptor fd=android.system.Os.open(work.getPath(), android.system.OsConstants.O_RDONLY
+                    | android.system.OsConstants.O_NONBLOCK | android.system.OsConstants.O_NOFOLLOW, 0);
+            try {
+                android.system.StructStat st=android.system.Os.fstat(fd);
+                if(!android.system.OsConstants.S_ISDIR(st.st_mode) || (st.st_uid!=0&&st.st_uid!=provider.uid))throw new IOException("work owner");
+                android.system.Os.fchmod(fd,0700);
+                android.system.Os.fchown(fd,provider.uid,provider.uid);
+            } finally { android.system.Os.close(fd); }
             File output=safe(new File(DIR,"user-"+user+".reply"));
             try(FileOutputStream out=new FileOutputStream(output)){android.system.Os.chmod(output.getPath(),0600);}
-            Process child=new ProcessBuilder(new File(new File(nativePath).getParentFile(),"speednative").getPath(),
+            Process child=CgroupFreezeUtil.startPinned(new ProcessBuilder(new File(new File(nativePath).getParentFile(),"speednative").getPath(),
                     "uidexec",Integer.toString(provider.uid),Integer.toString(provider.uid),work.getPath(),
                     "--classpath",cp,"--","/system/bin/app_process","/system/bin",
                     "com.xayah.dex.LegacyDeveloperPolicyRestore",Integer.toString(user),Integer.toString(expected),Integer.toString(target))
-                    .redirectErrorStream(true).redirectOutput(output).start();
+                    .redirectErrorStream(true).redirectOutput(output));
             try {
                 if(!child.waitFor(3,TimeUnit.SECONDS)) { child.destroyForcibly(); child.waitFor(); throw new IOException("writer timeout"); }
                 if(output.length()>2048)throw new IOException("writer receipt length");

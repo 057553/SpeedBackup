@@ -1,0 +1,165 @@
+{
+  "formatVersion": "1.1",
+  "component": {
+    "url": "../../miuix-glass/0.9.5-25f832f-sb3-SNAPSHOT/miuix-glass-0.9.5-25f832f-sb3-SNAPSHOT.module",
+    "group": "top.yukonga.miuix.kmp",
+    "module": "miuix-glass",
+    "version": "0.9.5-25f832f-sb3-SNAPSHOT",
+    "attributes": {
+      "org.gradle.status": "integration"
+    }
+  },
+  "createdBy": {
+    "gradle": {
+      "version": "9.9.4"
+    }
+  },
+  "variants": [
+    {
+      "name": "androidApiElements-published",
+      "attributes": {
+        "org.gradle.category": "library",
+        "org.gradle.jvm.environment": "android",
+        "org.gradle.libraryelements": "aar",
+        "org.gradle.usage": "java-api",
+        "org.jetbrains.kotlin.platform.type": "androidJvm"
+      },
+      "dependencies": [
+        {
+          "group": "top.yukonga.miuix.kmp",
+          "module": "miuix-blur",
+          "version": {
+            "requires": "0.9.5-25f832f-sb3-SNAPSHOT"
+          }
+        },
+        {
+          "group": "top.yukonga.miuix.kmp",
+          "module": "miuix-material",
+          "version": {
+            "requires": "0.9.5-25f832f-sb3-SNAPSHOT"
+          }
+        },
+        {
+          "group": "top.yukonga.miuix.kmp",
+          "module": "miuix-ui",
+          "version": {
+            "requires": "0.9.5-25f832f-sb3-SNAPSHOT"
+          }
+        },
+        {
+          "group": "org.jetbrains.kotlin",
+          "module": "kotlin-stdlib",
+          "version": {
+            "requires": "2.5.0"
+          }
+        }
+      ],
+      "files": [
+        {
+          "name": "miuix-glass.aar",
+          "url": "miuix-glass-android-0.9.5-25f832f-sb3-SNAPSHOT.aar",
+          "size": 906542,
+          "sha512": "49c8460232342af69aba2ec7d334adb38de478a96ded167b462a7b5be5e117af538c2d1df13be0b5c7a3855a05a8d70550fe214c86a7f8482ab6d84dcdcb54a0",
+          "sha256": "4c32675de247358d58c9738b9f54e059c23fed8d580dd9014775d1e5044b2141",
+          "sha1": "56fff15c56142c60ba3747807002dca556e3065f",
+          "md5": "5d913978884bf32208b0f86d7d29ab42"
+        }
+      ]
+    },
+    {
+      "name": "androidRuntimeElements-published",
+      "attributes": {
+        "org.gradle.category": "library",
+        "org.gradle.jvm.environment": "android",
+        "org.gradle.libraryelements": "aar",
+        "org.gradle.usage": "java-runtime",
+        "org.jetbrains.kotlin.platform.type": "androidJvm"
+      },
+      "dependencies": [
+        {
+          "group": "top.yukonga.miuix.kmp",
+          "module": "miuix-blur",
+          "version": {
+            "requires": "0.9.5-25f832f-sb3-SNAPSHOT"
+          }
+        },
+        {
+          "group": "top.yukonga.miuix.kmp",
+          "module": "miuix-material",
+          "version": {
+            "requires": "0.9.5-25f832f-sb3-SNAPSHOT"
+          }
+        },
+        {
+          "group": "top.yukonga.miuix.kmp",
+          "module": "miuix-ui",
+          "version": {
+            "requires": "0.9.5-25f832f-sb3-SNAPSHOT"
+          }
+        },
+        {
+          "group": "org.jetbrains.kotlin",
+          "module": "kotlin-stdlib",
+          "version": {
+            "requires": "2.5.0"
+          }
+        },
+        {
+          "group": "org.jetbrains.compose.foundation",
+          "module": "foundation",
+          "version": {
+            "requires": "1.13.0"
+          }
+        },
+        {
+          "group": "top.yukonga.miuix.kmp",
+          "module": "miuix-icons-symbol",
+          "version": {
+            "requires": "0.9.5-25f832f-sb3-SNAPSHOT"
+          }
+        },
+        {
+          "group": "androidx.navigationevent",
+          "module": "navigationevent-compose",
+          "version": {
+            "requires": "1.2.0"
+          }
+        }
+      ],
+      "files": [
+        {
+          "name": "miuix-glass.aar",
+          "url": "miuix-glass-android-0.9.5-25f832f-sb3-SNAPSHOT.aar",
+          "size": 906542,
+          "sha512": "49c8460232342af69aba2ec7d334adb38de478a96ded167b462a7b5be5e117af538c2d1df13be0b5c7a3855a05a8d70550fe214c86a7f8482ab6d84dcdcb54a0",
+          "sha256": "4c32675de247358d58c9738b9f54e059c23fed8d580dd9014775d1e5044b2141",
+          "sha1": "56fff15c56142c60ba3747807002dca556e3065f",
+          "md5": "5d913978884bf32208b0f86d7d29ab42"
+        }
+      ]
+    },
+    {
+      "name": "androidSourcesElements-published",
+      "attributes": {
+        "org.gradle.category": "documentation",
+        "org.gradle.dependency.bundling": "external",
+        "org.gradle.docstype": "sources",
+        "org.gradle.jvm.environment": "android",
+        "org.gradle.libraryelements": "jar",
+        "org.gradle.usage": "java-runtime",
+        "org.jetbrains.kotlin.platform.type": "androidJvm"
+      },
+      "files": [
+        {
+          "name": "miuix-glass-android-0.9.5-25f832f-sb3-SNAPSHOT-sources.jar",
+          "url": "miuix-glass-android-0.9.5-25f832f-sb3-SNAPSHOT-sources.jar",
+          "size": 127915,
+          "sha512": "5be17d8650a418809dfae72b956dd87cbb5d9e04e0db490c52a9fb4f0532b2abfb4009caadce864c1a67e0457c58c548773c63a261dd77415ef44329521a9805",
+          "sha256": "0444423f7dddaf971fa65321aa3c28f539538262508254b243e9626329f64f85",
+          "sha1": "1ba0fc1fc811e37f7ce8a0f91b0ca79f585bde85",
+          "md5": "3c7866ce2629abbe660144e37dc6641f"
+        }
+      ]
+    }
+  ]
+}

@@ -1,8 +1,48 @@
-pub mod proc_stat;
+// Keep output failure handling active inside library modules too.
+pub static OUTPUT_FAILED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+pub fn output_status(rc: i32) -> i32 {
+    if rc == 0 && OUTPUT_FAILED.load(std::sync::atomic::Ordering::Relaxed) {
+        1
+    } else {
+        rc
+    }
+}
+macro_rules! checked_output {
+    ($op:ident, $($arg:tt)*) => {{
+        use std::io::Write as _;
+        if $op!(std::io::stdout().lock(), $($arg)*).is_err() {
+            $crate::OUTPUT_FAILED.store(true, std::sync::atomic::Ordering::Relaxed);
+        }
+    }};
+}
+macro_rules! println {
+    () => { checked_output!(writeln, "") };
+    ($($arg:tt)*) => { checked_output!(writeln, $($arg)*) };
+}
+#[allow(unused_macros)]
+macro_rules! print {
+    ($($arg:tt)*) => { checked_output!(write, $($arg)*) };
+}
+macro_rules! eprintln {
+    ($($arg:tt)*) => {{
+        use std::io::Write as _;
+        let _ = writeln!(std::io::stderr().lock(), $($arg)*);
+    }};
+}
+#[path = "storage/dir_fingerprint.rs"]
+pub mod dir_fingerprint;
+#[path = "ui/display_size.rs"]
 pub mod display_size;
-pub mod file_rpc_plan;
-pub mod signal_wait;
+#[path = "runtime/event_condition.rs"]
 pub mod event_condition;
+#[path = "storage/file_rpc_plan.rs"]
+pub mod file_rpc_plan;
+#[path = "runtime/handoff.rs"]
+pub mod handoff;
+#[path = "runtime/proc_stat.rs"]
+pub mod proc_stat;
+#[path = "runtime/signal_wait.rs"]
+pub mod signal_wait;
 use std::collections::HashSet;
 use std::ffi::CString;
 use std::fs::{self, File};
@@ -13,6 +53,115 @@ use std::os::unix::fs::{FileTypeExt, MetadataExt};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+/// Run two independent reads, with at most one extra thread. A resource
+/// shortage retains serial execution. Never replay a started request.
+pub fn read_pair<A: Send, B>(
+    left: impl Fn() -> A + Sync,
+    right: impl FnOnce() -> B,
+) -> io::Result<(A, B)> {
+    std::thread::scope(|scope| {
+        match std::thread::Builder::new()
+            .name("sb-query".into())
+            .spawn_scoped(scope, &left)
+        {
+            Ok(worker) => {
+                let b = right();
+                let a = worker
+                    .join()
+                    .map_err(|_| io::Error::other("query worker failed"))?;
+                Ok((a, b))
+            }
+            Err(_) => Ok((left(), right())),
+        }
+    })
+}
+
+#[test]
+fn independent_reads_overlap_and_join_on_failure() -> io::Result<()> {
+    use std::sync::mpsc::channel;
+    let (send, recv) = channel();
+    let (a, b) = read_pair(
+        || send.send(7).is_ok(),
+        || recv.recv_timeout(Duration::from_secs(3)),
+    )?;
+    assert!(a);
+    assert_eq!(b, Ok(7));
+    let complete = std::sync::atomic::AtomicBool::new(false);
+    let (failed, _) = read_pair(
+        || {
+            std::thread::sleep(Duration::from_millis(5));
+            complete.store(true, std::sync::atomic::Ordering::Release);
+            Err::<(), _>(74)
+        },
+        || Err::<(), _>(1),
+    )?;
+    assert_eq!(failed, Err(74));
+    assert!(complete.load(std::sync::atomic::Ordering::Acquire));
+    Ok(())
+}
+
+pub fn metadata_workers() -> usize {
+    std::thread::available_parallelism()
+        .map(usize::from)
+        .unwrap_or(2)
+        .clamp(2, 4)
+}
+/// Each chunk has a single owner. Merge in slice order, including errors.
+/// Only use for independent reads or disjoint staging files.
+pub fn ordered_io<T: Sync, U: Send>(rows: &[T], f: impl Fn(&T) -> U + Sync) -> io::Result<Vec<U>> {
+    ordered_io_limit(rows, 4, f)
+}
+pub fn ordered_io_limit<T: Sync, U: Send>(
+    rows: &[T],
+    limit: usize,
+    f: impl Fn(&T) -> U + Sync,
+) -> io::Result<Vec<U>> {
+    let workers = limit.clamp(1, 4);
+    if rows.len() < 4 || workers == 1 {
+        return Ok(rows.iter().map(f).collect());
+    }
+    std::thread::scope(|s| {
+        let run = |part: &[T]| part.iter().map(&f).collect::<Vec<_>>();
+        let mut parts = rows.chunks(rows.len().div_ceil(workers));
+        let first = parts.next().unwrap_or_default();
+        let mut pending = Vec::new();
+        for part in parts {
+            let work = run;
+            let handle = std::thread::Builder::new()
+                .name("sb-io".into())
+                .spawn_scoped(s, move || work(part));
+            pending.push((part, handle));
+        }
+        let mut result = run(first);
+        let mut failed = false;
+        for (part, handle) in pending {
+            match handle {
+                Ok(h) => match h.join() {
+                    Ok(v) => result.extend(v),
+                    Err(_) => failed = true,
+                },
+                Err(_) => result.extend(run(part)),
+            }
+        }
+        if failed {
+            return Err(io::Error::other("I/O worker failed"));
+        }
+        Ok(result)
+    })
+}
+#[test]
+fn bounded_io_merges_in_input_order() -> io::Result<()> {
+    let rows = (0..43).collect::<Vec<_>>();
+    let result = ordered_io(&rows, |i| {
+        if *i == 0 {
+            std::thread::sleep(Duration::from_millis(8));
+        }
+        (*i, std::thread::current().id())
+    })?;
+    assert_eq!(rows, result.iter().map(|p| p.0).collect::<Vec<_>>());
+    assert!(result.iter().map(|p| p.1).collect::<HashSet<_>>().len() <= 4);
+    Ok(())
+}
 pub const BUILD_VERSION: &str = env!("SPEEDBACKUP_BUILD_VERSION");
 
 /// Independent functional versions embedded at compile time.
@@ -214,11 +363,18 @@ pub fn pidfd_open(pid: i32) -> io::Result<c_int> {
 }
 
 pub fn wait_pid_exit_pidfd(pid: i32, timeout_ms: i64, tag: &str) -> Option<i32> {
+    wait_pinned_pidfd(pid, timeout_ms, tag, wait_pid_identity(pid).ok()?)
+}
+fn wait_pinned_pidfd(pid: i32, timeout_ms: i64, tag: &str, expected: u64) -> Option<i32> {
     let safe_tag = if tag.is_empty() { "pid_exit" } else { tag };
     let fd = match pidfd_open(pid) {
         Ok(fd) => fd,
         Err(_) => return None,
     };
+    if wait_pid_identity(pid).ok() != Some(expected) {
+        unsafe { close(fd) };
+        return None;
+    }
     let start = Instant::now();
     loop {
         let wait_ms = if timeout_ms > 0 {
@@ -256,13 +412,86 @@ pub fn wait_pid_exit_pidfd(pid: i32, timeout_ms: i64, tag: &str) -> Option<i32> 
         return None;
     }
 }
-fn wait_pid_identity(pid: i32) -> io::Result<u64> {
-    let stat = std::fs::read_to_string(format!("/proc/{}/stat", pid))?;
-    let fields = stat.rsplit_once(')').map(|(_, tail)| tail)
+pub fn wait_pid_identity(pid: i32) -> io::Result<u64> {
+    // A task can disappear between open and read. Linux then returns ESRCH
+    // instead of ENOENT. Confirm absence separately before normalizing it.
+    let stat = match std::fs::read_to_string(format!("/proc/{}/stat", pid)) {
+        Err(e)
+            if e.raw_os_error() == Some(3)
+                && unsafe { kill(pid, 0) } < 0
+                && io::Error::last_os_error().raw_os_error() == Some(3) =>
+        {
+            return Err(io::ErrorKind::NotFound.into())
+        }
+        result => result?,
+    };
+    let fields = stat
+        .rsplit_once(')')
+        .map(|(_, tail)| tail)
         .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "proc stat comm"))?;
-    fields.split_whitespace().nth(19).and_then(|v| v.parse().ok())
+    fields
+        .split_whitespace()
+        .nth(19)
+        .and_then(|v| v.parse().ok())
         .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "proc stat starttime"))
 }
+// Android kernels predating pidfd can signal task exit via POLLHUP on
+// a disabled software dummy event. No counters, samples or tracepoints.
+// A mapped ring is required: without it poll can report HUP immediately.
+#[cfg(all(target_os = "android", target_arch = "aarch64"))]
+struct ExitHint {
+    fd: File,
+    map: *mut c_void,
+    size: usize,
+}
+#[cfg(all(target_os = "android", target_arch = "aarch64"))]
+impl ExitHint {
+    fn open(pid: i32) -> Option<Self> {
+        use std::os::fd::FromRawFd;
+        unsafe extern "C" {
+            fn getpagesize() -> c_int;
+            fn mmap(
+                addr: *mut c_void,
+                len: usize,
+                prot: c_int,
+                flags: c_int,
+                fd: c_int,
+                offset: i64,
+            ) -> *mut c_void;
+        }
+        // PERF_ATTR_SIZE_VER0. type=SOFTWARE, config=DUMMY, disabled,
+        // exclude_kernel, exclude_hv. Bind only the specified thread.
+        let mut attr = [0u64; 8];
+        attr[0] = 1 | (64 << 32);
+        attr[1] = 9;
+        attr[5] = 1 | (1 << 5) | (1 << 6);
+        let size = usize::try_from(unsafe { getpagesize() })
+            .ok()?
+            .checked_mul(2)?;
+        let raw = unsafe { syscall(241, attr.as_ptr(), pid, -1i32, -1i32, 8u64) } as c_int;
+        if raw < 0 {
+            return None;
+        }
+        let fd = unsafe { File::from_raw_fd(raw) };
+        let map = unsafe { mmap(std::ptr::null_mut(), size, 3, 1, raw, 0) };
+        if map as isize == -1 {
+            return None;
+        }
+        Some(Self { fd, map, size })
+    }
+}
+#[cfg(all(target_os = "android", target_arch = "aarch64"))]
+impl Drop for ExitHint {
+    fn drop(&mut self) {
+        unsafe extern "C" {
+            fn munmap(addr: *mut c_void, len: usize) -> c_int;
+        }
+        unsafe {
+            munmap(self.map, self.size);
+        }
+    }
+}
+
 pub fn wait_pid_exit_poll(pid: i32, timeout_ms: i64, tag: &str) -> i32 {
     let safe_tag = if tag.is_empty() { "pid_exit" } else { tag };
     if pid <= 0 {
@@ -273,19 +502,35 @@ pub fn wait_pid_exit_poll(pid: i32, timeout_ms: i64, tag: &str) -> i32 {
         return 0;
     }
     let identity = wait_pid_identity(pid);
-    if let Some(rc) = wait_pid_exit_pidfd(pid, timeout_ms, safe_tag) {
-        return rc;
-    }
 
     let expected = match identity {
         Ok(value) => value,
-        Err(e) if e.kind() == io::ErrorKind::NotFound => return 0,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {
+            println!("done\t0\t{}\tpid-exit", safe_tag);
+            return 0;
+        }
         Err(_) => return 4,
     };
+    if let Some(rc) = wait_pinned_pidfd(pid, timeout_ms, safe_tag, expected) {
+        return rc;
+    }
     let start = Instant::now();
-    let proc_path = format!("/proc/{}", pid);
+    #[cfg(all(target_os = "android", target_arch = "aarch64"))]
+    let mut hint = ExitHint::open(pid);
+    #[cfg(all(target_os = "android", target_arch = "aarch64"))]
+    let mut hint_fd = hint
+        .as_ref()
+        .map(|h| std::os::fd::AsRawFd::as_raw_fd(&h.fd))
+        .unwrap_or(-1);
+    #[cfg(not(all(target_os = "android", target_arch = "aarch64")))]
+    let mut hint_fd = -1;
+    let mut reaping = false;
+    let mut retry_ms = 1i64;
     let mut ifd: c_int = -1;
-    if let Ok(pc) = CString::new(proc_path) {
+    if let Some(pc) = (hint_fd < 0)
+        .then(|| CString::new(format!("/proc/{pid}")).ok())
+        .flatten()
+    {
         let fd = unsafe { inotify_init1(IN_NONBLOCK | IN_CLOEXEC) };
         if fd >= 0 {
             ifd = fd;
@@ -300,13 +545,23 @@ pub fn wait_pid_exit_poll(pid: i32, timeout_ms: i64, tag: &str) -> i32 {
     }
     loop {
         let now = start.elapsed().as_millis() as i64;
-        let mut wait_ms: i64 = 1000;
+        // A task may still be visible until its parent reaps it. Keep the
+        // same identity checks and deadline, backing off on delayed reaping.
+        let mut wait_ms = if reaping {
+            let d = retry_ms;
+            retry_ms = (d * 2).min(1000);
+            d
+        } else {
+            1000
+        };
         let current = wait_pid_identity(pid);
         let gone = match current {
             Ok(value) => value != expected,
             Err(e) if e.kind() == io::ErrorKind::NotFound => true,
             Err(_) => {
-                if ifd >= 0 { unsafe { close(ifd) }; }
+                if ifd >= 0 {
+                    unsafe { close(ifd) };
+                }
                 return 4;
             }
         };
@@ -329,13 +584,20 @@ pub fn wait_pid_exit_poll(pid: i32, timeout_ms: i64, tag: &str) -> i32 {
                 wait_ms = timeout_ms - now;
             }
         }
-        if ifd >= 0 {
-            let mut pfd = PollFd {
-                fd: ifd,
-                events: POLLIN,
-                revents: 0,
-            };
-            let prc = unsafe { poll(&mut pfd as *mut PollFd, 1, wait_ms as i32) };
+        if ifd >= 0 || hint_fd >= 0 {
+            let mut fds = [
+                PollFd {
+                    fd: ifd,
+                    events: POLLIN,
+                    revents: 0,
+                },
+                PollFd {
+                    fd: hint_fd,
+                    events: POLLIN,
+                    revents: 0,
+                },
+            ];
+            let prc = unsafe { poll(fds.as_mut_ptr(), 2, wait_ms as i32) };
             if prc < 0 {
                 let e = io::Error::last_os_error();
                 if e.kind() == io::ErrorKind::Interrupted {
@@ -344,7 +606,15 @@ pub fn wait_pid_exit_poll(pid: i32, timeout_ms: i64, tag: &str) -> i32 {
                 unsafe { close(ifd) };
                 return 4;
             }
-            if prc > 0 {
+            if fds[1].revents != 0 {
+                // Never treat HUP as proof of exit. Drop the level-triggered
+                // descriptor and re-read PID identity at the top of the loop.
+                reaping = fds[1].revents & POLLHUP != 0;
+                hint_fd = -1;
+                #[cfg(all(target_os = "android", target_arch = "aarch64"))]
+                drop(hint.take());
+            }
+            if fds[0].revents & POLLIN != 0 {
                 let mut evbuf = [0u8; 1024];
                 unsafe { read(ifd, evbuf.as_mut_ptr() as *mut c_void, evbuf.len()) };
             }
@@ -422,6 +692,7 @@ extern "C" {
 fn condition_met(kind: &str, path: &Path, arg: &str) -> bool {
     match kind {
         "file-created" => file_exists(path),
+        "sibling-created" => file_exists(path) || file_exists(Path::new(arg)),
         "file-nonempty" => file_nonempty(path),
         "file-contains" => file_contains(path, arg),
         "socket-ready" => socket_ready(path),
@@ -457,6 +728,39 @@ fn eventwait_parent_for_watch(path: &Path) -> Option<PathBuf> {
 // / avoid (see the /// rounds fixing the same class of issue
 /// in the *-cmd-bounded wrappers this binary's callers rely on).
 pub fn wait_file_condition(kind: &str, path: &Path, arg: &str, timeout_ms: i64, tag: &str) -> i32 {
+    file_condition(kind, path, arg, timeout_ms, tag, true)
+}
+
+pub fn wait_created_quiet(path: &Path, timeout_ms: i64) -> i32 {
+    file_condition(
+        "file-created",
+        path,
+        "",
+        timeout_ms,
+        "remote_lan_recovery",
+        false,
+    )
+}
+
+pub fn wait_stable_quiet(path: &Path, stable_ms: &str, timeout_ms: i64) -> i32 {
+    file_condition(
+        "file-size-stable",
+        path,
+        stable_ms,
+        timeout_ms,
+        "stable",
+        false,
+    )
+}
+
+fn file_condition(
+    kind: &str,
+    path: &Path,
+    arg: &str,
+    timeout_ms: i64,
+    tag: &str,
+    report: bool,
+) -> i32 {
     if path.as_os_str().is_empty() {
         return 2;
     }
@@ -477,7 +781,9 @@ pub fn wait_file_condition(kind: &str, path: &Path, arg: &str, timeout_ms: i64, 
     // report "immediate" (matches C's pre-watch condition_met() check),
     // distinct from "condition" which means it became true while watching.
     if kind != "file-size-stable" && condition_met(kind, path, arg) {
-        println!("ready\t0\t{}\timmediate", tag);
+        if report {
+            println!("ready\t0\t{}\timmediate", tag);
+        }
         return 0;
     }
     if kind == "file-size-stable" {
@@ -485,7 +791,9 @@ pub fn wait_file_condition(kind: &str, path: &Path, arg: &str, timeout_ms: i64, 
             last_size = m.len() as i64;
             last_change_ms = Some(0); // relative-to-start, matches C's last_change = start
             if stable_ms <= 0 {
-                println!("ready\t0\t{}\tsize-stable", tag);
+                if report {
+                    println!("ready\t0\t{}\tsize-stable", tag);
+                }
                 return 0;
             }
         }
@@ -531,7 +839,9 @@ pub fn wait_file_condition(kind: &str, path: &Path, arg: &str, timeout_ms: i64, 
             let elapsed = now;
             if elapsed >= timeout_ms {
                 finish(ifd);
-                println!("timeout\t124\t{}\ttimeout", tag);
+                if report {
+                    println!("timeout\t124\t{}\ttimeout", tag);
+                }
                 return 124;
             }
             if timeout_ms - elapsed < wait_ms {
@@ -548,7 +858,9 @@ pub fn wait_file_condition(kind: &str, path: &Path, arg: &str, timeout_ms: i64, 
                 } else if let Some(lc) = last_change_ms {
                     if now - lc >= stable_ms {
                         finish(ifd);
-                        println!("ready\t0\t{}\tsize-stable", tag);
+                        if report {
+                            println!("ready\t0\t{}\tsize-stable", tag);
+                        }
                         return 0;
                     }
                 }
@@ -561,7 +873,9 @@ pub fn wait_file_condition(kind: &str, path: &Path, arg: &str, timeout_ms: i64, 
             }
         } else if condition_met(kind, path, arg) {
             finish(ifd);
-            println!("ready\t0\t{}\tcondition", tag);
+            if report {
+                println!("ready\t0\t{}\tcondition", tag);
+            }
             return 0;
         }
 
@@ -629,25 +943,27 @@ pub fn read_lines(path: &Path) -> io::Result<Vec<String>> {
     Ok(out)
 }
 pub fn load_set(path: &str) -> HashSet<String> {
-    // C load_set_file(): trim only CR/LF, preserve all other leading/trailing
-    // whitespace, and skip lines whose very first byte is '#' or 0xef.
+    load_set_checked(path).unwrap_or_default()
+}
+pub fn load_set_checked(path: &str) -> io::Result<HashSet<String>> {
     let mut set = HashSet::new();
-    if path.is_empty() || path == "-" {
-        return set;
-    }
-    if let Ok(lines) = read_lines(Path::new(path)) {
-        for l in lines {
-            if l.is_empty() {
+    if !path.is_empty() && path != "-" {
+        let raw = std::fs::read(path)?;
+        for bytes in raw
+            .strip_prefix(b"\xef\xbb\xbf")
+            .unwrap_or(&raw)
+            .split(|&b| b == b'\n')
+        {
+            let Ok(line) = std::str::from_utf8(bytes) else {
                 continue;
+            };
+            let line = line.trim_end_matches('\r');
+            if !line.is_empty() && !line.starts_with('#') {
+                set.insert(line.to_owned());
             }
-            let b0 = l.as_bytes()[0];
-            if b0 == b'#' || b0 == 0xef {
-                continue;
-            }
-            set.insert(l);
         }
     }
-    set
+    Ok(set)
 }
 #[derive(Default, Clone)]
 pub struct ScanResult {
@@ -728,12 +1044,31 @@ pub fn walk_no_follow_except<F>(
 where
     F: FnMut(&Path, &fs::Metadata, usize, &mut ScanResult) -> io::Result<()>,
 {
-    if !excluded.as_os_str().is_empty() && path.starts_with(excluded) { return Ok(()); }
+    let _ = root;
+    walk_pinned(path, path, depth, max_depth, res, f, excluded)
+}
+
+/// Callback paths are logical labels only. Never reopen them for privileged I/O.
+fn walk_pinned<F>(
+    access: &Path,
+    path: &Path,
+    depth: usize,
+    max_depth: Option<usize>,
+    res: &mut ScanResult,
+    f: &mut F,
+    excluded: &Path,
+) -> io::Result<()>
+where
+    F: FnMut(&Path, &fs::Metadata, usize, &mut ScanResult) -> io::Result<()>,
+{
+    if !excluded.as_os_str().is_empty() && path.starts_with(excluded) {
+        return Ok(());
+    }
     let errors_before = res.errors;
     let _depth = WalkDepthGuard::enter().inspect_err(|_e| {
         res.errors += 1;
     })?;
-    let meta = match fs::symlink_metadata(path) {
+    let meta = match fs::symlink_metadata(access) {
         Ok(m) => m,
         Err(e) => {
             res.errors += 1;
@@ -741,9 +1076,23 @@ where
         }
     };
     note_stat(res, &meta);
-    f(path, &meta, depth, res).inspect_err(|_| { res.errors += 1; })?;
+    f(path, &meta, depth, res).inspect_err(|_| {
+        res.errors += 1;
+    })?;
     if meta.file_type().is_dir() && max_depth.map(|m| depth < m).unwrap_or(true) {
-        let rd = match fs::read_dir(path) {
+        use std::os::{fd::AsRawFd, unix::fs::OpenOptionsExt};
+        // Pin each parent while descending. Report the logical path to callbacks.
+        let pinned = fs::OpenOptions::new()
+            .read(true)
+            .custom_flags(O_NOFOLLOW_NATIVE | O_NONBLOCK)
+            .open(access)
+            .inspect_err(|_| res.errors += 1)?;
+        let current = pinned.metadata().inspect_err(|_| res.errors += 1)?;
+        if !current.is_dir() || current.dev() != meta.dev() || current.ino() != meta.ino() {
+            res.errors += 1;
+            return Err(io::Error::other("directory changed during scan"));
+        }
+        let rd = match fs::read_dir(format!("/proc/self/fd/{}", pinned.as_raw_fd())) {
             Ok(r) => r,
             Err(e) => {
                 res.errors += 1;
@@ -753,7 +1102,10 @@ where
         for entry in rd {
             let ent = match entry {
                 Ok(ent) => ent,
-                Err(_) => { res.errors += 1; continue; }
+                Err(_) => {
+                    res.errors += 1;
+                    continue;
+                }
             };
             // Every C recursive walker builds child in char child[PATH_MAX]
             // through join_path(), including its deliberately conservative
@@ -764,12 +1116,37 @@ where
                 res.errors = res.errors.wrapping_add(1);
                 continue;
             }
-            let _ = walk_no_follow_except(root, &ent.path(), depth + 1, max_depth, res, f, excluded);
+            let _ = walk_pinned(
+                &ent.path(),
+                &path.join(ent.file_name()),
+                depth + 1,
+                max_depth,
+                res,
+                f,
+                excluded,
+            );
         }
     }
-    let _ = root;
-    if res.errors == errors_before { Ok(()) }
-    else { Err(io::Error::other("incomplete directory traversal")) }
+    if res.errors == errors_before {
+        Ok(())
+    } else {
+        Err(io::Error::other("incomplete directory traversal"))
+    }
+}
+#[cfg(unix)]
+pub fn open_diagnostic_log(path: impl AsRef<Path>) -> io::Result<std::fs::File> {
+    use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+    let file = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .mode(0o600)
+        .custom_flags(O_NOFOLLOW_NATIVE | O_NONBLOCK)
+        .open(path)?;
+    let meta = file.metadata()?;
+    if !meta.is_file() || meta.nlink() != 1 {
+        return Err(io::Error::other("invalid diagnostic log"));
+    }
+    Ok(file)
 }
 pub fn rel_path(root: &Path, path: &Path) -> String {
     path.strip_prefix(root)
@@ -896,9 +1273,9 @@ pub fn safe_name_for_backup(name: &str, pkg: &str) -> String {
     out
 }
 
-#[cfg(target_arch = "aarch64")]
+#[cfg(any(target_arch = "aarch64", target_arch = "arm"))]
 pub const O_NOFOLLOW_NATIVE: i32 = 0o100000;
-#[cfg(not(target_arch = "aarch64"))]
+#[cfg(not(any(target_arch = "aarch64", target_arch = "arm")))]
 pub const O_NOFOLLOW_NATIVE: i32 = 0o400000;
 
 #[cfg(any(target_arch = "aarch64", target_arch = "arm"))]
@@ -934,12 +1311,15 @@ impl Drop for WalkDepthGuard {
 /// Backup target selection is separate and may change during a session.
 pub fn host_user() -> u32 {
     static USER: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
-    *USER.get_or_init(|| {
-        match std::env::var_os("SPEEDBACKUP_HOST_USER") {
-            None => 0,
-            Some(raw) => raw.to_str().and_then(|v| v.parse::<u32>().ok())
-                .expect("invalid SpeedBackup host user"),
-        }
+    *USER.get_or_init(|| match std::env::var_os("SPEEDBACKUP_HOST_USER") {
+        None => 0,
+        Some(raw) => raw
+            .to_str()
+            .and_then(|v| v.parse::<u32>().ok())
+            .unwrap_or_else(|| {
+                eprintln!("invalid SpeedBackup host user");
+                std::process::exit(2)
+            }),
     })
 }
 
@@ -947,7 +1327,14 @@ pub fn host_user() -> u32 {
 macro_rules! host_path {
     ($suffix:literal) => {{
         static PATH: std::sync::OnceLock<String> = std::sync::OnceLock::new();
-        PATH.get_or_init(|| format!("/data/user/{}/io.github.yawasau.speedbackup.webview/files{}", $crate::host_user(), $suffix)).as_str()
+        PATH.get_or_init(|| {
+            format!(
+                "/data/user/{}/io.github.yawasau.speedbackup.webview/files{}",
+                $crate::host_user(),
+                $suffix
+            )
+        })
+        .as_str()
     }};
 }
 
@@ -958,40 +1345,196 @@ pub const OWNER_REAL_FILES: &str = "/data/data/io.github.yawasau.speedbackup.web
 pub fn host_resolved_matches(path: &Path, actual: &Path) -> bool {
     let raw = path.as_os_str().as_bytes();
     let real = actual.as_os_str().as_bytes();
-    if raw == real { return true; }
-    let Some(suffix) = raw.strip_prefix(OWNER_FILES.as_bytes()) else { return false };
+    if raw == real {
+        return true;
+    }
+    let Some(suffix) = raw.strip_prefix(OWNER_FILES.as_bytes()) else {
+        return false;
+    };
     if (!suffix.is_empty() && !suffix.starts_with(b"/"))
         || real.strip_prefix(OWNER_REAL_FILES.as_bytes()) != Some(suffix)
-        || host_user() != 0 { return false; }
+        || host_user() != 0
+    {
+        return false;
+    }
     system_alias()
 }
 
 static SYSTEM_ALIAS: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-pub fn owner_alias_active() -> bool { SYSTEM_ALIAS.get() == Some(&true) }
+pub fn owner_alias_active() -> bool {
+    SYSTEM_ALIAS.get() == Some(&true)
+}
 fn system_alias() -> bool {
-    *SYSTEM_ALIAS.get_or_init(|| Path::new("/data/user/0").canonicalize().is_ok_and(|p| p == Path::new("/data/data")))
+    *SYSTEM_ALIAS.get_or_init(|| {
+        Path::new("/data/user/0")
+            .canonicalize()
+            .is_ok_and(|p| p == Path::new("/data/data"))
+    })
 }
 
 #[cold]
 pub fn host_identity_error(path: &Path, meta: Option<&fs::Metadata>, why: &str) -> io::Error {
-    let actual = path.canonicalize().map(|p| format!("{p:?}")).unwrap_or_else(|e| format!("unresolved({e})"));
-    let fallback = if meta.is_none() { fs::symlink_metadata(path).ok() } else { None };
-    let details = meta.or(fallback.as_ref()).map(|m| format!("uid={} mode={:04o}",m.uid(),m.mode() & 0o7777))
+    let actual = path
+        .canonicalize()
+        .map(|p| format!("{p:?}"))
+        .unwrap_or_else(|e| format!("unresolved({e})"));
+    let fallback = if meta.is_none() {
+        fs::symlink_metadata(path).ok()
+    } else {
+        None
+    };
+    let details = meta
+        .or(fallback.as_ref())
+        .map(|m| format!("uid={} mode={:04o}", m.uid(), m.mode() & 0o7777))
         .unwrap_or_else(|| "uid=unknown".into());
     io::Error::other(format!("{why} expected={path:?} actual={actual} {details}"))
 }
 
 pub fn host_identity(path: &Path) -> io::Result<bool> {
-    let actual = path.canonicalize().map_err(|e| host_identity_error(path,None,&e.to_string()))?;
-    if host_resolved_matches(path,&actual) { return Ok(true); }
-    eprintln!("{}",host_identity_error(path,None,"path identity rejected"));
+    let actual = path
+        .canonicalize()
+        .map_err(|e| host_identity_error(path, None, &e.to_string()))?;
+    if host_resolved_matches(path, &actual) {
+        return Ok(true);
+    }
+    eprintln!(
+        "{}",
+        host_identity_error(path, None, "path identity rejected")
+    );
     Ok(false)
 }
 
 pub fn check_runtime_root(path: &Path, m: &fs::Metadata, strict_mode: bool) -> io::Result<()> {
-    if !m.is_dir() || m.uid()!=0 || (strict_mode && m.mode() & 0o7777 != 0o711)
-        || !path.canonicalize().is_ok_and(|p| host_resolved_matches(path,&p)) {
-        return Err(host_identity_error(path,Some(m),"runtime root identity"));
+    if !m.is_dir()
+        || m.uid() != 0
+        || (strict_mode && m.mode() & 0o7777 != 0o711)
+        || !path
+            .canonicalize()
+            .is_ok_and(|p| host_resolved_matches(path, &p))
+    {
+        return Err(host_identity_error(path, Some(m), "runtime root identity"));
+    }
+    Ok(())
+}
+
+pub fn archive_path_command(path: impl AsRef<Path>) -> io::Result<std::process::Command> {
+    let path = path.as_ref();
+    let name = path
+        .file_name()
+        .and_then(|s| s.to_str())
+        .ok_or(io::ErrorKind::InvalidInput)?;
+    let bundled = Path::new(host_path!("/.speedbackup/tools")).join(name);
+    if path != Path::new(name) && !host_resolved_matches(&bundled, path) {
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            "unexpected archive tool path",
+        ));
+    }
+    archive_command(name)
+}
+
+#[test]
+#[ignore = "requires installed SpeedBackup archive tools"]
+fn pinned_archive_tools_android() -> io::Result<()> {
+    for name in ["tar", "zstd"] {
+        let result = archive_path_command(name)?.arg("--version").output()?;
+        assert!(result.status.success(), "{result:?}");
+        assert!(!result.stdout.is_empty());
+    }
+    assert!(archive_path_command("/data/local/tmp/tar").is_err());
+    Ok(())
+}
+
+/// Bind the executable to verified directory descriptors even if the app
+/// replaces its files directory between validation and exec.
+pub fn archive_command(name: &str) -> io::Result<std::process::Command> {
+    use std::os::{
+        fd::AsRawFd,
+        unix::{fs::OpenOptionsExt, process::CommandExt},
+    };
+    if !matches!(name, "tar" | "zstd") {
+        return Err(io::ErrorKind::InvalidInput.into());
+    }
+    let root = Path::new(host_path!("/.speedbackup"));
+    let reject = || {
+        io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            format!("unsafe archive tool {name}"),
+        )
+    };
+    let dir = |path: &Path| -> io::Result<fs::File> {
+        let fd = fs::OpenOptions::new()
+            .read(true)
+            .custom_flags(O_DIRECTORY_NATIVE | O_NOFOLLOW_NATIVE)
+            .open(path)?;
+        let m = fd.metadata()?;
+        if m.uid() != 0 || m.mode() & 0o022 != 0 {
+            return Err(reject());
+        }
+        Ok(fd)
+    };
+    let parent = dir(root)?;
+    let fdpath =
+        |file: &fs::File| std::path::PathBuf::from(format!("/proc/self/fd/{}", file.as_raw_fd()));
+    if !host_resolved_matches(root, &fs::read_link(fdpath(&parent))?) {
+        return Err(reject());
+    }
+    let tools = dir(&fdpath(&parent).join("tools"))?;
+    let file = fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(O_NOFOLLOW_NATIVE | 0o4000)
+        .open(fdpath(&tools).join(name))?;
+    let m = file.metadata()?;
+    if !m.is_file()
+        || m.uid() != 0
+        || m.nlink() != 1
+        || m.mode() & 0o022 != 0
+        || m.mode() & 0o111 == 0
+    {
+        return Err(reject());
+    }
+    let mut cmd = std::process::Command::new(fdpath(&file));
+    cmd.arg0(root.join("tools").join(name));
+    // File is CLOEXEC. Keep it alive until exec without new work after fork.
+    unsafe {
+        cmd.pre_exec(move || {
+            let _keep = &file;
+            Ok(())
+        });
+    }
+    Ok(cmd)
+}
+
+/// Check deployed tools at dispatch, including the two root-managed directories.
+/// Android owns the ancestors above .speedbackup (user 0 can be an alias).
+pub fn check_deployed_tool(path: &Path) -> io::Result<()> {
+    let tools = Path::new(host_path!("/.speedbackup/tools"));
+    if !path.starts_with(tools) {
+        return Ok(());
+    }
+    let reject = || {
+        io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            format!("unsafe deployed tool {}", path.display()),
+        )
+    };
+    if path.parent() != Some(tools) || !host_identity(tools)? {
+        return Err(reject());
+    }
+    for dir in [tools, tools.parent().ok_or_else(reject)?] {
+        let m = dir.symlink_metadata()?;
+        if !m.is_dir() || m.uid() != 0 || m.mode() & 0o022 != 0 {
+            return Err(reject());
+        }
+    }
+    let m = path.symlink_metadata()?;
+    if !m.is_file()
+        || m.uid() != 0
+        || m.nlink() != 1
+        || m.mode() & 0o022 != 0
+        || m.mode() & 0o111 == 0
+    {
+        return Err(reject());
     }
     Ok(())
 }

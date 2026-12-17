@@ -142,7 +142,7 @@ if (Test-Path -LiteralPath $releaseSync -PathType Leaf) {
 # Generate both tables before staging; the staged child already carries them.
 $generatorRoot = Split-Path -Parent $PSScriptRoot
 if (Test-Path -LiteralPath $releaseSync -PathType Leaf) {
-    foreach ($generatorName in @('generate_opencc_phrases.py', 'generate_script_roundtrip.py')) {
+    foreach ($generatorName in @('generate_opencc_phrases.py')) {
         $generator = Join-Path $generatorRoot ('ci/' + $generatorName)
         if (-not (Test-Path -LiteralPath $generator -PathType Leaf)) { throw "Missing translation generator: $generatorName" }
         & python $generator

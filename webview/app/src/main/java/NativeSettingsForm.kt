@@ -37,6 +37,16 @@ internal fun binarySettingValue(key:String, value:String):String? {
 
 internal class NativeSettingsForm(context:Context,private val catalog:NativeCatalog) {
     private val choices=context.assets.open("settings-options.json").bufferedReader().use{JSONObject(it.readText())}
+    private val internalFields=setOf("Shell_LANG","remote_tracking_preference","remote_smb_identity","remote_webdav_identity")
+    private val remoteFields=setOf("remote_type","remote_address_mode")
+    private val executionFields=setOf("low_battery_mode","pc_auto_shutdown","local_parallel_apps")
+    private val screenFields=setOf("notification_enable","setDisplayPowerMode")
+    private val paletteFields=setOf("rgb_a","rgb_b","rgb_c")
+    private val advancedFields=setOf(
+        "Zstd_level","Zstd_threads","Zstd_small_max_bytes","Zstd_small_threads","Zstd_size_hint",
+        "Backup_suffix","mount_point","local_parallel_apps","remote_upload_per_app","pc_auto_shutdown",
+        "rgb_a","rgb_b","rgb_c"
+    )
     private val paths=setOf("Custom_path","Output_path","list_location")
     private val lists=setOf("blacklist","whitelist","system")
     private val ranges=mapOf("Zstd_level" to Triple(1,22,6),"Zstd_threads" to Triple(0,256,0),"Zstd_small_threads" to Triple(0,256,1))
@@ -45,8 +55,10 @@ internal class NativeSettingsForm(context:Context,private val catalog:NativeCata
     var connectionSetup=false
     var authSetup=false
     private var searchQuery=""
+    private var advancedExpanded=false
     private var davPreset="custom"
     private var davMessage=""
+    private fun searchKey(text: String): String = catalog.text(text, "zh-Hans").lowercase(java.util.Locale.ROOT)
     private val davPresets=listOf("custom" to "一般 WebDAV", "nextcloud" to "Nextcloud", "owncloud" to "ownCloud", "synology" to "Synology NAS", "wd" to "WD My Cloud", "koofr" to "Koofr", "seafile" to "Seafile", "hidrive" to "HiDrive")
     private fun applyDavPreset(fields:List<JSONObject>,field:JSONObject) {
         val existing=field.optString("value").trim()
@@ -72,13 +84,17 @@ internal class NativeSettingsForm(context:Context,private val catalog:NativeCata
     }
     fun rows(mode:String,fields:List<JSONObject>,c:NativeControls,change:()->Unit,browse:(JSONObject)->Unit,editList:(JSONObject)->Unit,discover:()->Unit,lanAvailable:Boolean,networkMessage:String,remoteChanged:()->Unit):List<JSONObject> {
         val groups=linkedMapOf<String,MutableList<JSONObject>>()
+        val advancedGroups=linkedMapOf<String,MutableList<JSONObject>>()
         val protocol=fields.firstOrNull{it.optString("key")=="remote_type"}?.optString("value").orEmpty()
         val compact=connectionSetup&&protocol in setOf("smb","webdav")
         val showSearch=!connectionSetup&&fields.size>10
-        val query=if(showSearch)searchQuery.trim().lowercase() else ""
-        val visible=if(compact)fields.filter{it.optString("key") in (if(authSetup)setOf("${protocol}_remote_user","${protocol}_remote_pass")else setOf("${protocol}_url","${protocol}_remote_user","${protocol}_remote_pass"))}else fields
+        val rawQuery=if(showSearch)searchQuery.trim().lowercase(java.util.Locale.ROOT) else ""
+        val query=if(rawQuery.isEmpty()) "" else searchKey(rawQuery)
+        val allowed=if(!compact) emptySet() else if(authSetup)setOf("${protocol}_remote_user","${protocol}_remote_pass")else setOf("${protocol}_url","${protocol}_remote_user","${protocol}_remote_pass")
+        val visible=if(compact)fields.filter{it.optString("key") in allowed}else fields
         for(f in visible){
-            val key=f.getString("key");if(key in setOf("Shell_LANG","remote_smb_identity","remote_webdav_identity"))continue;val value=f.getString("value");val label=catalog.label(key)
+            val key=f.getString("key");if(key in internalFields)continue;val preference=if(key=="remote_address_mode")fields.firstOrNull{it.optString("key")=="remote_tracking_preference"} else null
+            val value=(preference?:f).getString("value");val label=catalog.label(key)
             if(!compact&&query.isEmpty()){
                 if(key.startsWith("smb_")&&protocol!="smb")continue
                 if(key.startsWith("webdav_")&&protocol!="webdav")continue
@@ -86,23 +102,24 @@ internal class NativeSettingsForm(context:Context,private val catalog:NativeCata
             val category=when{
                 key.startsWith("smb_")->"SMB 連線"
                 key.startsWith("webdav_")->"WebDAV 連線"
-                key in setOf("remote_type","remote_address_mode")->"遠端連線"
+                key in remoteFields->"遠端連線"
                 key.startsWith("remote_")->"遠端傳輸"
-                key in setOf("low_battery_mode","pc_auto_shutdown","local_parallel_apps")->"執行設定"
-                key in setOf("notification_enable","setDisplayPowerMode")->"通知與螢幕"
+                key in executionFields->"執行設定"
+                key in screenFields->"通知與螢幕"
                 key=="user"->"使用者"
-                key in setOf("rgb_a","rgb_b","rgb_c")->"執行日誌配色（ANSI）"
-                Regex("^(Zstd_|Compression_method|Backup_suffix)").containsMatchIn(key)->"壓縮與封裝"
-                Regex("^(restore_|recovery_mode|media_recovery)").containsMatchIn(key)->"恢復設定"
+                key in paletteFields->"執行日誌配色（ANSI）"
+                key.startsWith("Zstd_") || key.startsWith("Compression_method") || key.startsWith("Backup_suffix")->"壓縮與封裝"
+                key.startsWith("restore_") || key.startsWith("recovery_mode") || key.startsWith("media_recovery")->"恢復設定"
                 key in paths||key in lists||key=="mount_point"->"路徑與清單"
-                Regex("^Backup_|^backup_|^Background_apps|blacklist_mode").containsMatchIn(key)->"備份資料範圍"
+                key.startsWith("Backup_") || key.startsWith("backup_") || key.startsWith("Background_apps") || key.contains("blacklist_mode")->"備份資料範圍"
                 else->"一般設定"
             }
             if(query.isNotEmpty()){
-                val helpText=catalog.help(key)
-                if(!label.lowercase().contains(query)&&!category.lowercase().contains(query)&&!key.lowercase().contains(query)&&!helpText.lowercase().contains(query))continue
+                val searchable=listOf(label,category,key,catalog.help(key))
+                if(searchable.none{it.lowercase(java.util.Locale.ROOT).contains(rawQuery)||searchKey(it).contains(query)})continue
             }
-            val rows=groups.getOrPut(category){mutableListOf()}
+            val targetGroups=if(!compact&&query.isEmpty()&&key in advancedFields)advancedGroups else groups
+            val rows=targetGroups.getOrPut(category){mutableListOf()}
             val id="settings:$mode:$key"
             val set:(String)->Unit={next->
                 if(key in setOf("smb_url","webdav_url")) {
@@ -112,8 +129,12 @@ internal class NativeSettingsForm(context:Context,private val catalog:NativeCata
                 // The existing protocol selector still means local when cleared.
                 // An explicit protocol choice resumes its legacy inferred mode.
                 if(key=="remote_type"&&next!=value)fields.firstOrNull{it.optString("key")=="backup_location"}?.put("value","")
-                f.put("value",next);change()
-                if(next!=value&&key in setOf("remote_type","remote_address_mode"))remoteChanged()
+                if(key=="remote_type"&&next!=value || key in setOf("smb_url","webdav_url")&&key=="${protocol}_url"&&next!=value){
+                    fields.firstOrNull{it.optString("key")=="remote_address_mode"}?.put("value","manual")
+                }
+                if(preference!=null&&next=="manual")f.put("value","manual")
+                (preference?:f).put("value",next);change()
+                if(next!=value&&key in remoteFields)remoteChanged()
             }
             val options=if(key=="backup_location")listOf("" to "依備份方式設定","local" to "本地備份","remote" to "遠端備份") else if(key=="user"&&users?.isNotEmpty()!=false)listOf("" to "留空（啟動時選擇）")+users.orEmpty().map{it to "使用者 $it"}
                 else choices.optJSONArray(key)?.let{a->(0 until a.length()).map{a.getJSONArray(it).let{v->v.getString(0) to v.getString(1)}}}?.filter{!connectionSetup||key!="remote_type"||it.first.isNotEmpty()}
@@ -135,7 +156,7 @@ internal class NativeSettingsForm(context:Context,private val catalog:NativeCata
                         .put("preserved",if(representable)"" else value.ifEmpty{"留空（沿用原設定）"}).put("zeroLabel",if(key.contains("threads"))"自動使用可用核心" else "")
                     slider
                 }
-                else->c.input(id,label,value,{next->if(key !in setOf("rgb_a","rgb_b","rgb_c") || next.toIntOrNull() in 0..255)set(next)}).put("terminalPalette",key in setOf("rgb_a","rgb_b","rgb_c")).put("inGroup",true).put("standard",true).put("multi",key=="mount_point"||value.contains('\n')).put("password",key.endsWith("_pass"))
+                else->c.input(id,label,value,{next->if(key !in paletteFields || next.toIntOrNull() in 0..255)set(next)}).put("terminalPalette",key in paletteFields).put("inGroup",true).put("standard",true).put("multi",key=="mount_point"||value.contains('\n')).put("password",key.endsWith("_pass"))
             }
             when(key) {
                 "smb_remote_user","webdav_remote_user" -> child.put("credentialType","username")
@@ -147,7 +168,9 @@ internal class NativeSettingsForm(context:Context,private val catalog:NativeCata
                 val apply=c.button("$id:apply","套用所選範本"){applyDavPreset(fields,f);change()}.put("standard",true).put("materialPrimary",true)
                 rows.add(c.group("$id:preset-row","setting",listOf(preset,apply),"WebDAV／NAS 範本").put("iconKey","preset").put("detail",davMessage.ifEmpty{"先填入伺服器位址與帳號，再套用範本；不會修改密碼。Nextcloud／ownCloud／Koofr 建議使用專用應用程式密碼。"}).put("translateDetail",true))
             }
-            rows.add(c.group("$id:row","setting",listOf(child),label).put("iconKey",key).put("detail",(if(compact)if(key.endsWith("_url"))if(protocol=="smb")"填入伺服器地址與共用資料夾路徑。" else "確認伺服器地址與 WebDAV 路徑。" else "" else catalog.help(key))).put("translateDetail",true).put("literalDetailSuffix",if(key in paths&&value.isNotEmpty())"\n$value" else "").put("first",true).put("last",true))
+            rows.add(c.group("$id:row","setting",listOf(child),label).put("iconKey",key).put("detail",(if(compact)if(key.endsWith("_url"))if(protocol=="smb")"填入伺服器地址與共用資料夾路徑。" else "確認伺服器地址與 WebDAV 路徑。" else "" else catalog.help(key)) + if(preference!=null&&value=="auto"&&protocol in setOf("smb","webdav")&&f.optString("value")!="auto"){
+                if(fields.any{it.optString("key")=="${protocol}_url"&&it.optString("value").isNotBlank()})"\n目前使用固定地址。重新搜尋並驗證設備識別後即可追蹤。" else "\n尚未連線，請搜尋並驗證設備。"
+            }else "").put("translateDetail",true).put("literalDetailSuffix",if(key in paths&&value.isNotEmpty())"\n$value" else "").put("first",true).put("last",true))
         }
         val out=mutableListOf<JSONObject>()
         if(showSearch){
@@ -155,9 +178,10 @@ internal class NativeSettingsForm(context:Context,private val catalog:NativeCata
             val quickTerms=listOf("遠端","壓縮","路徑","恢復")
             val quickChildren=mutableListOf<JSONObject>()
             for(term in quickTerms){
-                val active=searchQuery.trim()==term
+                val active=query.isNotEmpty()&&query==searchKey(term)
+                val displayTerm=catalog.text(term,NativeLanguage.get())
                 quickChildren+=c.button("settings:$mode:quick:$term",term){
-                    searchQuery=if(active)"" else term
+                    searchQuery=if(active)"" else displayTerm
                     change()
                 }.put("selected",active)
             }
@@ -175,12 +199,29 @@ internal class NativeSettingsForm(context:Context,private val catalog:NativeCata
             ))
             return out
         }
-        out+=groups.flatMap{(category,rows)->
-            rows.forEachIndexed{i,row->row.put("first",i==0).put("last",i==rows.lastIndex)}
-            val section = "settings:$mode:section:$category"
-            val group = c.group(section,"settings-section",rows)
-            if (connectionSetup) listOf(group)
-            else listOf(c.node("$section:heading","heading",category).put("settingCategory",true), group)
+        fun appendSections(target:Map<String,MutableList<JSONObject>>,suffix:String) {
+            out+=target.flatMap{(category,rows)->
+                rows.forEachIndexed{i,row->row.put("first",i==0).put("last",i==rows.lastIndex)}
+                val section = "settings:$mode:section:$category$suffix"
+                val group = c.group(section,"settings-section",rows)
+                if (connectionSetup) listOf(group)
+                else listOf(c.node("$section:heading","heading",category).put("settingCategory",true), group)
+            }
+        }
+        appendSections(groups,"")
+        if(advancedGroups.isNotEmpty()){
+            val advCount=advancedGroups.values.sumOf{it.size}
+            val toggleBtn=c.button("settings:$mode:advanced:toggle",if(advancedExpanded)"收合" else "展開"){
+                advancedExpanded=!advancedExpanded
+                change()
+            }.put("standard",true).put("navigation",true)
+            val advRow=c.group("settings:$mode:advanced:row","setting",listOf(toggleBtn),"進階設定")
+                .put("iconKey","tools")
+                .put("detail",if(advancedExpanded)"已展開（點擊收合）" else "已收合 · 共 $advCount 項設定")
+                .put("translateDetail",true)
+                .put("first",true).put("last",true)
+            out+=c.group("settings:$mode:advanced:card","settings-section",listOf(advRow))
+            if(advancedExpanded) appendSections(advancedGroups,":adv")
         }
         return out
     }

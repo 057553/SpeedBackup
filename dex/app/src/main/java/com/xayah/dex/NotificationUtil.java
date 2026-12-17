@@ -550,6 +550,24 @@ public class NotificationUtil extends BaseUtil {
         sendDaemonNotification(ctx, callingUid, ev);
     }
 
+    // Keep the watch separate from work progress and never bypass the
+    // application's notification preferences with a root fallback.
+    static String updateSsaidGuard(int count, int repaired, boolean unconfirmed,
+                                   ArrayList<String> failures) throws Exception {
+        if (hostResolverContext == null)
+            hostResolverContext = new FakeContext(HiddenApiHelper.getContext(), true);
+        android.os.Bundle data = new android.os.Bundle();
+        data.putInt("count", count);
+        data.putInt("repaired", repaired);
+        data.putBoolean("unconfirmed", unconfirmed);
+        data.putStringArrayList("failures", failures);
+        android.os.Bundle reply = hostResolverContext.getContentResolver().call(
+                android.net.Uri.parse("content://io.github.yawasau.speedbackup.webview.notifications"),
+                "ssaid-guard", null, data);
+        if (reply == null) throw new IllegalStateException("notification provider unavailable");
+        return reply.getString("status", "unavailable");
+    }
+
     private static void sendHostNotification(Context ctx, NotifyEvent ev) {
         if (hostResolverContext == null) hostResolverContext = new FakeContext(ctx, true);
         android.os.Bundle data = new android.os.Bundle();
@@ -604,6 +622,13 @@ public class NotificationUtil extends BaseUtil {
                 .setOnlyAlertOnce(ev.onlyAlertOnce)
                 .setShowWhen(ev.showWhen)
                 .setWhen(ev.when);
+        if (ev.id == NOTIFICATION_ID && "speedbackup_main".equals(ev.tag) && ev.ongoing) {
+            try {
+                builder.setContentIntent(workResumeTap(ctx, UserHandleHidden.getUserId(callingUid)));
+            } catch (Exception unavailable) {
+                // Older or restricted contexts can still publish their progress.
+            }
+        }
         applySpeedBackupNotificationIcon(builder);
         if (ev.subText != null && ev.subText.length() > 0) {
             builder.setSubText(ev.display(ev.subText));
@@ -645,7 +670,7 @@ public class NotificationUtil extends BaseUtil {
         }
     }
 
-    private static Context notificationUser(Context ctx,int user) throws Exception {
+    static Context notificationUser(Context ctx,int user) throws Exception {
         if (Build.VERSION.SDK_INT < 29) {
             return (Context) HiddenApiReflection.invokeFlexible(ctx, "createPackageContextAsUser",
                     ctx.getPackageName(), 0, UserHandleHidden.of(user));
@@ -1217,7 +1242,15 @@ public class NotificationUtil extends BaseUtil {
                 else channelAlias = "progress";
             }
             final String ch = channelAlias.toLowerCase(Locale.ROOT);
-            if ("error".equals(ch) || up.contains("ERROR") || up.contains("WARN") || up.contains("FAIL")) {
+            if (!hasProgress && (up.equals("CANCEL") || up.equals("CANCELLED") || up.equals("CANCELED")
+                    || up.matches("(?:OPERATION_)?(?:BACKUP|RESTORE)_CANCEL(?:LED|ED)?"))) {
+                tag = "speedbackup_main";
+                id = 2020;
+                channelAlias = "completion";
+                ongoing = false;
+                autoCancel = true;
+                throttleMs = 0;
+            } else if ("error".equals(ch) || up.contains("ERROR") || up.contains("WARN") || up.contains("FAIL")) {
                 tag = "speedbackup_error";
                 id = 2021;
                 channelAlias = "error";
@@ -1225,6 +1258,15 @@ public class NotificationUtil extends BaseUtil {
                 autoCancel = true;
                 onlyAlertOnce = false;
                 inbox = true;
+            } else if (!hasProgress && ("result".equals(ch) || up.contains("DONE")
+                    || up.contains("RESULT") || up.contains("FINISH"))) {
+                tag = "speedbackup_result";
+                id = 2024;
+                channelAlias = "result";
+                ongoing = false;
+                autoCancel = true;
+                inbox = true;
+                onlyAlertOnce = false;
             } else if ("debug".equals(ch)) {
                 tag = "speedbackup_debug";
                 id = 2023;
@@ -1236,14 +1278,11 @@ public class NotificationUtil extends BaseUtil {
                 onlyAlertOnce = true;
                 if (throttleMs <= 0) throttleMs = 500L;
                 inbox = true;
-                if (hasProgress || "progress".equals(channelAlias)) {
+                if (hasProgress || "progress".equals(ch)) {
                     ongoing = true;
                     autoCancel = false;
                 }
-                if (up.contains("DONE") || up.contains("RESULT") || up.contains("FINISH")) {
-                    ongoing = false;
-                    autoCancel = true;
-                }
+
             }
         }
 
@@ -1259,7 +1298,8 @@ public class NotificationUtil extends BaseUtil {
 
         boolean isUrgent() {
             String up = event == null ? "" : event.toUpperCase(Locale.ROOT);
-            return up.contains("ERROR") || up.contains("WARN") || up.contains("FAIL") || up.contains("DONE") || up.contains("FINISH") || up.contains("RESULT");
+            return up.contains("ERROR") || up.contains("WARN") || up.contains("FAIL")
+                    || (!hasProgress && (up.contains("DONE") || up.contains("FINISH") || up.contains("RESULT")));
         }
 
         boolean isErrorLike() {

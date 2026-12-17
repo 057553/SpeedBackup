@@ -59,8 +59,8 @@ final class NativeFileClient {
         socket=new File(dir,"f.sock");
         File listening=new File(dir,"listening");
         try(EventGate events=new EventGate(dir)) {
-            process=new ProcessBuilder(helper.getPath(),"speedscan","file-daemon",socket.getPath(),Integer.toString(owner),ownerStart.toString())
-                .redirectErrorStream(true).redirectOutput(new File(dir,"daemon.log")).start();
+            process=CgroupFreezeUtil.startPinned(new ProcessBuilder(helper.getPath(),"speedscan","file-daemon",socket.getPath(),Integer.toString(owner),ownerStart.toString())
+                .redirectErrorStream(true).redirectOutput(new File(dir,"daemon.log")));
             events.child(process);
             pid=processPid(process);need(pid>1,"file RPC PID unavailable");started=DaemonBootstrap.readProcStarttime(pid);
             long until=SystemClock.elapsedRealtimeNanos()+TimeUnit.SECONDS.toNanos(5);

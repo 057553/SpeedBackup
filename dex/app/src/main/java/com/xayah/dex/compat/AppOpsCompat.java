@@ -142,9 +142,25 @@ public final class AppOpsCompat {
         return tryGetPackageModeRaw(appOpsManager, op, uid, packageName, false, AppOpsManagerHidden.MODE_DEFAULT);
     }
 
+    public static boolean legacyPackageModes() {
+        return !PackageModeCapabilities.HAS_RAW_CHECK;
+    }
+
+    public static boolean sharesLocationSwitch() {
+        if (!legacyPackageModes()) return false;
+        try {
+            Class<?> manager = HiddenApiReflection.classForNameCached("android.app.AppOpsManager");
+            return Integer.valueOf(0).equals(HiddenApiReflection.invokeFlexible(manager, "opToSwitch", 1))
+                    && Integer.valueOf(0).equals(HiddenApiReflection.invokeFlexible(manager, "opToSwitch", 0));
+        } catch (Throwable unavailable) {
+            return false;
+        }
+    }
+
     public static Integer tryGetAppStatePackageMode(AppOpsManagerHidden appOpsManager, int op, int uid, String packageName) {
-        return tryGetPackageModeRaw(appOpsManager, op, uid, packageName,
-                !PackageModeCapabilities.HAS_RAW_CHECK, AppOpsManagerHidden.MODE_DEFAULT);
+        // An absent package row represents MODE_DEFAULT even on pre-Q devices.
+        // Resolve the framework default only when comparing effective policy.
+        return tryGetPackageModeRaw(appOpsManager, op, uid, packageName);
     }
 
     public static Integer tryGetExplicitPackageMode(AppOpsManagerHidden appOpsManager, int op, int uid,
@@ -276,6 +292,7 @@ public final class AppOpsCompat {
             setPackageModeIfNeeded(appOpsManager, op, uid, packageName, packageDefault);
         } catch (Throwable throwable) {
             CompatDebug.throwable("clear package mode before runtime uid op", throwable);
+            throw new IllegalStateException("failed to clear stale package mode", throwable);
         }
         setUidModeIfNeeded(appOpsManager, op, uid, mode, resolver);
     }

@@ -371,7 +371,7 @@ internal fun consolePrefetchEdge(direction:Int,before:Long,after:Long,viewport:I
     }
 }
 
-@Composable internal fun NativeDocument(screen:JSONObject,data:JSONObject,logs:List<NativeLogChunk>,backdrop:Backdrop,resumed:Boolean,dispatch:NativeChrome.Action,onMotion:(Boolean)->Unit) {
+@Composable internal fun NativeDocument(screen:JSONObject,data:JSONObject,logs:List<NativeLogChunk>,backdrop:Backdrop,resumed:Boolean,dispatch:NativeChrome.Action,powerSave:Boolean=false,onMotion:(Boolean)->Unit) {
     val rawStyle=NativeDocumentStyle(Color(data.optLong("foreground",0xffeeeeeeL).toInt()),Color(data.optLong("accent",0xff96bdffL).toInt()),backdrop,data.optDouble("scale",1.0).coerceIn(.7,1.5).toFloat(),resumed,data.optString("uiStyle","miuix"),Color(data.optLong("cardColor",0xff242424L).toInt()),Color(data.optLong("fieldColor",0xff2d2d2dL).toInt()),Color(data.optLong("mutedColor",0xffaaaaaaL).toInt()),Color(data.optLong("lineColor",0xff404040L).toInt()),unset=NativeLanguage.text(androidx.compose.ui.platform.LocalContext.current,screen.optString("unset","未設定")),reducedMotion=data.optBoolean("reducedMotion"),controlText=Color(data.optLong("controlForeground",data.optLong("foreground")).toInt()),controlMuted=Color(data.optLong("controlMuted",data.optLong("mutedColor")).toInt()))
     val style=if(LocalNativeMaterial.current){
         val c=androidx.compose.material3.MaterialTheme.colorScheme
@@ -383,7 +383,10 @@ internal fun consolePrefetchEdge(direction:Int,before:Long,after:Long,viewport:I
     val importWallpaper=rememberWallpaperImport()
     val epoch=data.getString("epoch")
     val navigationActive by rememberUpdatedState(LocalNativeNavigationActive.current)
-    val list=rememberResumeList(data.optString("resumeSession"),data.optString("sectionRoute").ifEmpty{screen.getString("key")},(screen.optInt("appPage",-1)>=0||screen.getString("key")!="editor:apps")&&(screen.getString("key")!="console"||screen.optJSONObject("history")?.optBoolean("loading")!=true))
+    // Result pages share one navigation entry but retain independent scroll positions.
+    val scrollKey=screen.getString("key").takeIf{it.startsWith("tool:")}
+        ?:data.optString("sectionRoute").ifEmpty{screen.getString("key")}
+    val list=rememberResumeList(data.optString("resumeSession"),scrollKey,(screen.optInt("appPage",-1)>=0||screen.getString("key")!="editor:apps")&&(screen.getString("key")!="console"||screen.optJSONObject("history")?.optBoolean("loading")!=true))
     val appPage=screen.optInt("appPage",-1)
     val previousAppPage=remember {intArrayOf(appPage)}
     SideEffect {
@@ -425,7 +428,7 @@ internal fun consolePrefetchEdge(direction:Int,before:Long,after:Long,viewport:I
         dispatch.invoke("screen:"+JSONObject().put("kind",kind).put("id",id).put("value",value).put("revision",r),epoch)
         return r
     }
-    val viewportHeight by remember{derivedStateOf{list.layoutInfo.viewportSize.height}}
+    val viewportHeight by remember(list){derivedStateOf{list.layoutInfo.viewportSize.height}}
     val density=LocalDensity.current.density
     val dividerPaint=remember(density,style.scale,style.muted,style.controlMuted,console) {
         val unit=density*style.scale
@@ -470,8 +473,8 @@ internal fun consolePrefetchEdge(direction:Int,before:Long,after:Long,viewport:I
     val pagingLogs by rememberUpdatedState(logs)
     val pagingOffsets by rememberUpdatedState(logOffsets)
     val pagingStart by rememberUpdatedState(if(console)0 else nodes.size+1)
-    LaunchedEffect(scrollGesture,history?.optLong("revision",0),console,dialog!=null) {
-        if(scrollGesture>0&&console&&dialog==null&&!historyRequestPending&&history?.optBoolean("loading")==false){
+    LaunchedEffect(scrollGesture,history?.optLong("revision",0),console,dialog!=null,navigationActive,list) {
+        if(navigationActive&&scrollGesture>0&&console&&dialog==null&&!historyRequestPending&&history?.optBoolean("loading")==false){
             val edge=snapshotFlow{
                 val h=pagingHistory ?: return@snapshotFlow ""
                 val chunks=pagingLogs
@@ -491,8 +494,7 @@ internal fun consolePrefetchEdge(direction:Int,before:Long,after:Long,viewport:I
             }.first{it.isNotEmpty()}
             val h=pagingHistory?:return@LaunchedEffect
             val actionId=h.optString(edge).takeIf{it.isNotEmpty()}?:return@LaunchedEffect
-            historyRequestPending=true
-            send("click",actionId,h.optLong("revision",0).toString())
+            historyRequestPending=send("click",actionId,h.optLong("revision",0).toString())>=0
         }
     }
     val headerInset=nativeHeaderInset(LocalNativeMaterial.current)
@@ -535,14 +537,26 @@ internal fun consolePrefetchEdge(direction:Int,before:Long,after:Long,viewport:I
                     val isDarkSurface=surfaceStyle.text.luminance()>.5f
                     val errTint=if(isDarkSurface)Color(0xFFF87171) else Color(0xFFDC2626)
                     val warnTint=if(isDarkSurface)Color(0xFFFBBF24) else Color(0xFFD97706)
-                    Column(Modifier.fillMaxSize()){
-                        Row(
-                            Modifier.fillMaxWidth().padding(start=16.dp,end=10.dp,top=6.dp,bottom=4.dp),
-                            verticalAlignment=Alignment.CenterVertically,
-                            horizontalArrangement=Arrangement.SpaceBetween
-                        ){
-                            BasicText(NativeLanguage.text(context,"即時執行日誌"),style=surfaceStyle.text(12,true).copy(color=surfaceStyle.muted))
-                            Row(verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(4.dp)){
+                    val ambientMode=LocalConsoleHoliday.current?.let{ConsoleAmbientMode.Holiday(it)} ?: ConsoleAmbientMode.ProgressWeather
+                    val consoleProgressPct=if(ambientMode is ConsoleAmbientMode.Holiday) 0f else remember(nodes){
+                        val statusNode=nodes.firstOrNull{it.optBoolean("consoleFixed")}
+                        val pct=statusNode?.optInt("overallPct",-1)?:-1
+                        if(pct>=0) pct.toFloat().coerceIn(0f,100f)
+                        else if(statusNode?.optBoolean("ended")==true||statusNode?.optBoolean("pendingComplete")==true) 100f
+                        else 0f
+                    }
+                    val hasWallpaper=NativeUserWallpaper.enabled&&NativeUserWallpaper.rendered!=null
+                    val ambientAnimate=resumed&&!screen.optBoolean("displayDark")&&navigationActive&&!powerSave&&!style.reducedMotion&&dialog==null&&!userDragging&&!historyActive
+                    Box(Modifier.fillMaxSize()){
+                        NativeConsoleAmbientCanvas(ambientMode,consoleProgressPct,isDarkSurface,hasWallpaper,ambientAnimate,Modifier.matchParentSize())
+                        Column(Modifier.fillMaxSize()){
+                            FlowRow(
+                                Modifier.fillMaxWidth().padding(start=16.dp,end=10.dp,top=6.dp,bottom=4.dp),
+                                itemVerticalAlignment=Alignment.CenterVertically,
+                                horizontalArrangement=Arrangement.SpaceBetween
+                            ){
+                                BasicText(NativeLanguage.text(context,"即時執行日誌"),style=surfaceStyle.text(12,true).copy(color=surfaceStyle.muted))
+                            FlowRow(itemVerticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(4.dp)){
                                 if(logs.isNotEmpty()&&(anomalyEntries.isNotEmpty()||onlyAnomalies||anomalyScanning||anomalyIncomplete)){
                                     Box(
                                         Modifier.heightIn(min=36.dp)
@@ -603,6 +617,13 @@ internal fun consolePrefetchEdge(direction:Int,before:Long,after:Long,viewport:I
                             }
                         }
                         Box(Modifier.fillMaxWidth().height(1.dp).background(surfaceStyle.text.copy(alpha=.07f)))
+                        (ambientMode as? ConsoleAmbientMode.Holiday)?.holiday?.let{hol->
+                            BasicText(
+                                NativeLanguage.text(context,hol.greeting),
+                                modifier=Modifier.fillMaxWidth().padding(start=16.dp,end=16.dp,top=8.dp,bottom=2.dp),
+                                style=surfaceStyle.text(12,true).copy(color=if(isDarkSurface)Color(0xFFF59E0B) else Color(0xFFD97706))
+                            )
+                        }
                         if(logs.isEmpty()){
                             Box(Modifier.weight(1f).fillMaxWidth(),contentAlignment=Alignment.Center){
                                 BasicText(NativeLanguage.text(context,"尚無執行日誌"),style=surfaceStyle.text(13).copy(color=surfaceStyle.muted))
@@ -671,6 +692,7 @@ internal fun consolePrefetchEdge(direction:Int,before:Long,after:Long,viewport:I
                             ){
                                 BasicText(consoleHint,style=surfaceStyle.text(12).copy(color=surfaceStyle.muted))
                             }
+                        }
                         }
                     }
                 }
@@ -759,6 +781,7 @@ internal fun consolePrefetchEdge(direction:Int,before:Long,after:Long,viewport:I
             }else if(subLine.isNotEmpty()) subLine else if(appFilterNode!=null){
                 NativeLanguage.text(dockCtx,"點此單手只看已選")
             }else ""
+            val dockHaptic=androidx.compose.ui.platform.LocalHapticFeedback.current
             Box(Modifier.fillMaxWidth().then(footerScrim).padding(start=16.dp,end=16.dp,bottom=data.optDouble("bottom",20.0).coerceIn(0.0,160.0).dp,top=10.dp)){
                 Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(999.dp)).background(dockBg)
                     .border(1.dp,dockBorder,RoundedCornerShape(999.dp))
@@ -766,14 +789,18 @@ internal fun consolePrefetchEdge(direction:Int,before:Long,after:Long,viewport:I
                     verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(8.dp)){
                     Column(
                         Modifier.weight(1f).clip(RoundedCornerShape(12.dp))
-                            .then(if(appFilterId.isNotEmpty())Modifier.clickable(role=Role.Button){send("value",appFilterId,if(onlySelectedApps)"all" else "yes")} else Modifier)
+                            .then(if(appFilterId.isNotEmpty())Modifier.clickable(role=Role.Button){
+                                dockHaptic.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.TextHandleMove)
+                                send("value",appFilterId,if(onlySelectedApps)"all" else "yes")
+                            } else Modifier)
+                            .heightIn(min=44.dp)
                             .padding(horizontal=6.dp,vertical=4.dp),
-                        verticalArrangement=Arrangement.spacedBy(2.dp)
+                        verticalArrangement=Arrangement.spacedBy(2.dp,Alignment.CenterVertically)
                     ){
                         Row(verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(6.dp)){
                             if(titleLine.isNotEmpty())BasicText(titleLine,Modifier.weight(1f,fill=false),style=surfaceFooter.text(13,true).copy(color=if(onlySelectedApps)style.accent else surfaceFooter.text,fontFeatureSettings="tnum"),maxLines=1,overflow=TextOverflow.Ellipsis)
                             if(appFilterNode!=null){
-                                Box(Modifier.clip(RoundedCornerShape(999.dp)).background(if(onlySelectedApps)primaryBg else style.accent.copy(alpha=.14f)).padding(horizontal=7.dp,vertical=2.dp)){
+                                Box(Modifier.clip(RoundedCornerShape(999.dp)).background(if(onlySelectedApps)primaryBg else style.accent.copy(alpha=.14f)).padding(horizontal=8.dp,vertical=3.dp)){
                                     BasicText(NativeLanguage.text(dockCtx,if(onlySelectedApps)"已選 ▴" else "已選 ▾"),style=surfaceFooter.text(10,true).copy(color=if(onlySelectedApps)primaryFg else style.accent),maxLines=1)
                                 }
                             }
@@ -784,14 +811,22 @@ internal fun consolePrefetchEdge(direction:Int,before:Long,after:Long,viewport:I
                         val cancelEnabled=!cancelBtn.optBoolean("disabled")
                         Box(Modifier.clip(RoundedCornerShape(999.dp))
                             .background(surfaceFooter.text.copy(alpha=.08f))
-                            .clickable(enabled=cancelEnabled,role=Role.Button){send("click",cancelBtn.getString("id"),"")}
+                            .clickable(enabled=cancelEnabled,role=Role.Button){
+                                dockHaptic.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.TextHandleMove)
+                                send("click",cancelBtn.getString("id"),"")
+                            }
+                            .heightIn(min=44.dp)
                             .padding(horizontal=14.dp,vertical=10.dp),contentAlignment=Alignment.Center){
                             BasicText(cancelBtn.getString("label"),style=surfaceFooter.text(13,true).copy(color=surfaceFooter.text.copy(alpha=if(cancelEnabled).85f else .4f)),maxLines=1)
                         }
                     }
                     Box(Modifier.clip(RoundedCornerShape(999.dp))
                         .background(primaryBg.copy(alpha=if(primaryEnabled)1f else .4f))
-                        .clickable(enabled=primaryEnabled,role=Role.Button){send("click",primaryBtn.getString("id"),"")}
+                        .clickable(enabled=primaryEnabled,role=Role.Button){
+                            dockHaptic.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.TextHandleMove)
+                            send("click",primaryBtn.getString("id"),"")
+                        }
+                        .heightIn(min=44.dp)
                         .padding(horizontal=18.dp,vertical=10.dp),contentAlignment=Alignment.Center){
                         BasicText(primaryLabel,style=surfaceFooter.text(13,true).copy(color=primaryFg.copy(alpha=if(primaryEnabled)1f else .7f)),maxLines=1)
                     }
@@ -954,7 +989,10 @@ internal fun consolePrefetchEdge(direction:Int,before:Long,after:Long,viewport:I
                 BasicText(n.getString("label"),Modifier.weight(1f).semantics{heading()},style=s.text(20,true))
                 BasicText(n.getString("trailingNumber"),style=s.text(28,true))
             }
-        } else BasicText(n.getString("label"),Modifier.semantics{heading()},style=if(n.optBoolean("settingCategory"))s.text(18,true).copy(color=s.text,shadow=if(s.text.luminance()>.5f)androidx.compose.ui.graphics.Shadow(Color.Black.copy(alpha=.7f),blurRadius=4f) else null) else s.text(if(n.optString("level")=="H3")14 else 20,n.optString("level")!="H3").copy(color=if(n.optString("level")=="H3")s.accent else s.text))
+        } else if(n.optBoolean("settingCategory")) {
+            val material=LocalNativeMaterial.current
+            BasicText(n.getString("label"),Modifier.padding(start=nativeHeaderInset(material),top=4.dp).semantics{heading()},style=s.text(13,true).copy(color=s.text.copy(alpha=.78f),shadow=if(s.text.luminance()>.5f)androidx.compose.ui.graphics.Shadow(Color.Black.copy(alpha=.45f),blurRadius=3f) else null))
+        } else BasicText(n.getString("label"),Modifier.semantics{heading()},style=s.text(if(n.optString("level")=="H3")14 else 20,n.optString("level")!="H3").copy(color=if(n.optString("level")=="H3")s.accent else s.text))
         "text" -> {
             val labelText=n.getString("label")
             val pillState=n.optString("statusPill")
@@ -964,7 +1002,7 @@ internal fun consolePrefetchEdge(direction:Int,before:Long,after:Long,viewport:I
                 val (badgeBg,badgeFg,dotColor)=when(pillState){
                     "ready" -> Triple(if(material)androidx.compose.material3.MaterialTheme.colorScheme.tertiaryContainer else Color(0xFF10B981).copy(alpha=.15f),if(material)androidx.compose.material3.MaterialTheme.colorScheme.onTertiaryContainer else if(isDark)Color(0xFF34D399) else Color(0xFF059669),Color(0xFF10B981))
                     "running" -> Triple(if(material)androidx.compose.material3.MaterialTheme.colorScheme.primaryContainer else Color(0xFF2563EB).copy(alpha=.15f),if(material)androidx.compose.material3.MaterialTheme.colorScheme.onPrimaryContainer else if(isDark)Color(0xFF60A5FA) else Color(0xFF2563EB),Color(0xFF2563EB))
-                    "checking" -> Triple(Color(0xFFF59E0B).copy(alpha=.18f),if(isDark)Color(0xFFFBBF24) else Color(0xFFB45309),Color(0xFFF59E0B))
+                    "checking","warning" -> Triple(Color(0xFFF59E0B).copy(alpha=.18f),if(isDark)Color(0xFFFBBF24) else Color(0xFFB45309),Color(0xFFF59E0B))
                     "offline" -> Triple(if(material)androidx.compose.material3.MaterialTheme.colorScheme.errorContainer else Color(0xFFEF4444).copy(alpha=.15f),if(material)androidx.compose.material3.MaterialTheme.colorScheme.onErrorContainer else if(isDark)Color(0xFFF87171) else Color(0xFFDC2626),Color(0xFFEF4444))
                     else -> Triple(s.text.copy(alpha=.08f),s.muted,null)
                 }
@@ -1190,15 +1228,21 @@ private val transferPercentage=Regex("^(.*?)([0-9]+(?:\\.[0-9]+)?%)$")
         val roseC=if(dark)Color(0xFFFB7185) else Color(0xFFE11D48)
 
         val outcome=n.optString("outcome")
-        if((ended || n.optBoolean("pendingComplete")) && outcome.isEmpty()) {
-            val label=if(ended)"本輪工作已結束" else "等待返回主選單"
+        val finalising=n.optBoolean("finalising") && !ended && !n.optBoolean("pendingComplete")
+        if((ended || n.optBoolean("pendingComplete") || finalising) && outcome.isEmpty()) {
+            val label=when {
+                finalising -> "正在收尾"
+                ended -> "本輪工作已結束"
+                else -> "等待返回主選單"
+            }
+            val detail=if(finalising)"資料已處理，正在確認背景服務與選單狀態，請稍候。" else "可捲動查看執行日誌。"
             NativeComponentCard(s.uiStyle,s.card,surface.text,backdrop=s.backdrop,miuixRadius=22.dp) {
                 Column(
                     Modifier.fillMaxWidth().padding(18.dp),
                     verticalArrangement=Arrangement.spacedBy(4.dp)
                 ) {
                     BasicText(NativeLanguage.text(context,label),style=surface.text(18,true))
-                    BasicText(NativeLanguage.text(context,"可捲動查看執行日誌。"),style=surface.text(13).copy(color=surface.muted))
+                    BasicText(NativeLanguage.text(context,detail),style=surface.text(13).copy(color=surface.muted))
                 }
             }
             return
@@ -1303,9 +1347,11 @@ private val transferPercentage=Regex("^(.*?)([0-9]+(?:\\.[0-9]+)?%)$")
 
         val jobTitle=n.optString("jobTitle")
         val phaseHint="$jobTitle $rawPhase"
+        val slateC=if(dark)Color(0xFF94A3B8) else Color(0xFF64748B)
         val (targetColor,stageBadge)=when{
             ended -> greenC to NativeLanguage.text(context,"工作已完成")
-            rawPhase.contains("失敗")||rawPhase.contains("失败")||rawPhase.contains("錯誤")||rawPhase.contains("错误")||rawPhase.contains("中斷")||rawPhase.contains("中断")||rawPhase.contains("停止") -> roseC to NativeLanguage.text(context,"狀態異常／中止")
+            rawPhase.contains("失敗")||rawPhase.contains("失败")||rawPhase.contains("錯誤")||rawPhase.contains("错误")||rawPhase.contains("中斷")||rawPhase.contains("中断") -> roseC to NativeLanguage.text(context,"狀態異常／中止")
+            rawPhase.contains("停止")||rawPhase.contains("取消") -> slateC to NativeLanguage.text(context,"正在停止／取消")
             jobTitle=="備份管理"||jobTitle=="备份管理" -> violetC to NativeLanguage.text(context,"備份管理")
             phaseHint.contains("串流")||phaseHint.contains("上傳")||phaseHint.contains("上传")||phaseHint.contains("發送")||phaseHint.contains("发送") -> cyanC to NativeLanguage.text(context,"遠端串流傳輸")
             phaseHint.contains("解壓")||phaseHint.contains("解压")||phaseHint.contains("還原")||phaseHint.contains("还原")||phaseHint.contains("恢復")||phaseHint.contains("恢复")||phaseHint.contains("下載")||phaseHint.contains("下载")||phaseHint.contains("安裝")||phaseHint.contains("安装") -> greenC to NativeLanguage.text(context,"正在解壓還原")
@@ -1321,6 +1367,7 @@ private val transferPercentage=Regex("^(.*?)([0-9]+(?:\\.[0-9]+)?%)$")
         val tileBg=if(LocalNativeMaterial.current)androidx.compose.material3.MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha=.55f) else surface.text.copy(alpha=if(dark).06f else .045f)
 
         val itemKind=n.optString("itemKind","app")
+        val progressLabel=if(itemKind=="archive_check" || itemKind=="json_check")"階段進度" else "整體進度"
         val pkgName=n.optString("packageName")
         val rawAppName=n.optString("appName")
         val countText=n.optString("countText")
@@ -1422,13 +1469,13 @@ private val transferPercentage=Regex("^(.*?)([0-9]+(?:\\.[0-9]+)?%)$")
                         }
                     }
                     Row(verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(5.dp)){
-                        BasicText(NativeLanguage.text(context,"整體進度"),style=surface.text(11).copy(color=surface.muted),maxLines=1)
+                        BasicText(NativeLanguage.text(context,progressLabel),style=surface.text(11).copy(color=surface.muted),maxLines=1)
                         BasicText("$displayPct%",style=surface.text(15,true).copy(fontFeatureSettings="tnum"),maxLines=1)
                     }
                 }
                 // Overall job progress bar (Material 3 Expressive 120fps wavy bar; Miuix clean 4dp bar)
                 if(LocalNativeMaterial.current){
-                    NativeMiuixProgress(NativeLanguage.text(context,"整體進度"),{overallFraction},phaseColor,surface.text.copy(alpha=.12f))
+                    NativeMiuixProgress(NativeLanguage.text(context,progressLabel),{overallFraction},phaseColor,surface.text.copy(alpha=.12f))
                 }else{
                     Box(Modifier.fillMaxWidth().height(4.dp).clip(RoundedCornerShape(999.dp)).background(surface.text.copy(alpha=.10f))){
                         if(overallFraction>0f){
@@ -1916,7 +1963,7 @@ internal fun formatBytesShort(bytes:Long):String {
             val isDark=s.text.luminance()>.5f
             val badgeBg=if(material)androidx.compose.material3.MaterialTheme.colorScheme.primaryContainer else Color(0xff2563eb).copy(alpha=.16f)
             val badgeFg=if(material)androidx.compose.material3.MaterialTheme.colorScheme.onPrimaryContainer else if(isDark)Color(0xff60a5fa) else Color(0xff2563eb)
-            Column(Modifier.fillMaxWidth().padding(horizontal=12.dp,vertical=10.dp),verticalArrangement=Arrangement.spacedBy(10.dp)) {
+            Column(Modifier.fillMaxWidth().padding(horizontal=12.dp,vertical=8.dp),verticalArrangement=Arrangement.spacedBy(8.dp)) {
                 val innerStyle=s.copy(compact=true,grouped=true)
                 if(searchNode!=null){
                     Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(8.dp)){

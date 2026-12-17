@@ -31,7 +31,7 @@ embedded=S/'embedded';embedded.mkdir(exist_ok=True)
 inputs=['../dex/release-version.properties','build.py','gradlew','gradlew.bat','MainActivity.java','AndroidManifest.xml','build.gradle.kts','settings.gradle.kts','gradle.properties','app/build.gradle.kts','gradle/wrapper/gradle-wrapper.properties','gradle/wrapper/gradle-wrapper.jar']
 inputs += [p.relative_to(S).as_posix() for base in ['res','app/src','third_party'] for p in sorted((S/base).rglob('*')) if p.is_file()]
 inputs += ['../dex/app/src/main/java/com/xayah/dex/' + name for name in ['SpeedBackupIcons.java','UnixHttpConnection.java']]
-inputs += ["../start.sh","../backup_settings.json"] + ["../tools/"+n for n in ["speednative","classes.dex","tools.sh","busybox","cmd","dex_check.sh","find","keycheck","smbclient","soc.json","tar","zstd"]]
+inputs += ["../backup_settings.json"] + ["../tools/"+n for n in ["speednative","classes.dex","smbclient","soc.json","tar","zstd"]]
 source_hashes={n:hashlib.sha256((S/n).read_bytes()).hexdigest() for n in inputs}
 properties = dict(line.split('=', 1) for line in
                   (S.parent/'dex/release-version.properties').read_text().splitlines()
@@ -57,6 +57,13 @@ def apk_version(apk):
   raise RuntimeError(f'APK manifest does not match {release} ({properties["versionCode"]})')
  with zipfile.ZipFile(apk) as archive:
   verify_apk(archive, runtime_hashes)
+  for entry, magic in [('baseline.prof', b'pro\0'), ('baseline.profm', b'prm\0')]:
+   try:
+    profile = archive.getinfo('assets/dexopt/' + entry)
+   except KeyError as missing:
+    raise RuntimeError('Missing ART profile: ' + entry) from missing
+   if profile.compress_type != zipfile.ZIP_STORED or not archive.read(profile).startswith(magic):
+    raise RuntimeError('Invalid or compressed ART profile: ' + entry)
  return int(match.group(1))
 
 pinned=re.search(r'CERT="([0-9a-f]{64})"',(S.parent/'dex/app/src/main/java/com/xayah/dex/AppListReturn.java').read_text()).group(1)

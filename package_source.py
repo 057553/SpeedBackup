@@ -22,7 +22,7 @@ FORBIDDEN_PARTS = {
     "ci-output", "deliverables", "evidence", "validation",
 }
 RUNTIME_BINARIES = {
-    "busybox", "classes.dex", "cmd", "find", "keycheck",
+    "classes.dex",
     "smbclient", "speednative", "tar", "zstd",
 }
 APPLETS = ("cgfreezer", "eventwait", "filewatch", "netwatch", "procwait",
@@ -44,9 +44,6 @@ def source_path(name: str) -> Path:
             and "\\" not in name and ":" not in name
             and relative.as_posix() == name, f"Invalid source path: {name}")
     path = ROOT / name
-    # Existing FULL_SOURCE work folders used a flat shell-script layout.
-    if name in ("tools/tools.sh", "tools/dex_check.sh") and not path.exists():
-        path = ROOT / relative.name
     require(path.is_file(), f"Required source missing: {name}")
     require(path.resolve().is_relative_to(ROOT), f"Source escapes root: {name}")
     for item in (path, *path.parents):
@@ -74,7 +71,7 @@ def collect(with_upstream: bool = True) -> tuple[dict[str, bytes], dict[str, str
         "ci/runtime-sha256.txt", "ci/runtime_hashes.py",
         INVENTORY, "package_source.py", "package_source.ps1", "BUILDING.md", "LICENSE",
         "build.ps1", "read_versions.ps1", "sync_version.ps1", "sync_artifacts.ps1",
-        "VERSION", "versions.properties", "start.sh", "tools/tools.sh", "tools/dex_check.sh",
+        "VERSION", "versions.properties",
         "webview/MainActivity.java", "webview/AndroidManifest.xml", "webview/build.py",
         "webview/res/values/styles.xml", "webview/res/values-night/styles.xml",
         "webview/embedded/speedbackup-webview.apk", "webview/embedded/metadata.json",
@@ -82,7 +79,7 @@ def collect(with_upstream: bool = True) -> tuple[dict[str, bytes], dict[str, str
         "dex/THIRDPARTY_NOTICE.md", "dex/gradle/wrapper/gradle-wrapper.jar",
         "dex/gradle/wrapper/gradle-wrapper.properties", "dex/release-version.properties",
         "rust/Cargo.toml", "rust/Cargo.lock", "rust/build.ps1", "rust/build.rs",
-        "rust/src/main.rs", "rust/src/lib.rs", "rust/src/multicall.rs",
+        "rust/src/main.rs", "rust/src/lib.rs", "rust/src/runtime/multicall.rs",
     } | {f"rust/src/bin/{name}.rs" for name in APPLETS}
     require(required <= (set(names) | set(external)), "Required paths removed from inventory: "
             + ", ".join(sorted(required - (set(names) | set(external)))))
@@ -140,16 +137,7 @@ def collect(with_upstream: bool = True) -> tuple[dict[str, bytes], dict[str, str
         versions[key] = value
     require(set(versions) == {"build", "script", "dex", *APPLETS}, "Incomplete version configuration")
     require(files["VERSION"].decode().strip() == versions["build"], "VERSION is stale; run sync_version.ps1")
-    script = files["tools/tools.sh"].decode("utf-8")
-    check = files["tools/dex_check.sh"].decode("utf-8")
-    require(f'speedbackup_script_version="{versions["script"]}"' in script,
-            "Script version is stale; run sync_version.ps1")
-    require(f'DEX_CHECK_VERSION="{versions["script"]}"' in check
-            and f'DEX_CHECK_BUILD="{versions["build"]}"' in check,
-            "Self-check version is stale; run sync_version.ps1")
     runtime_hashes = parse_manifest(files["ci/runtime-sha256.txt"])
-    require(runtime_hashes["dex_check.sh"] == digest(files["tools/dex_check.sh"]),
-            "Self-check SHA is stale; run sync_version.ps1")
     with zipfile.ZipFile(io.BytesIO(files["webview/embedded/speedbackup-webview.apk"])) as apk:
         verify_apk(apk, runtime_hashes)
     dex_versions = dict(line.split("=", 1) for line in

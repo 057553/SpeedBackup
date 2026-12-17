@@ -56,7 +56,7 @@ fun main() {
                     return str(next((cache / group / artifact / version).glob(f'*/{artifact}-{version}.jar')))
                 version = '2.4.21'
                 deps = [dep('org.jetbrains.kotlin', a, version) for a in ('kotlin-compiler-embeddable', 'kotlin-stdlib', 'kotlin-reflect', 'kotlin-script-runtime')]
-                deps += [dep('org.jetbrains.kotlinx', 'kotlinx-coroutines-core-jvm', '1.9.0'), dep('org.jetbrains', 'annotations', '26.0.2')]
+                deps += [dep('org.jetbrains.kotlinx', 'kotlinx-coroutines-core-jvm', '1.9.0'), dep('org.jetbrains', 'annotations', '26.1.0')]
                 subprocess.run(['java', '-cp', os.pathsep.join(deps), 'org.jetbrains.kotlin.cli.jvm.K2JVMCompiler', '-no-stdlib', '-no-reflect', '-classpath', deps[1], '-d', str(jar), str(kt)], check=True)
                 subprocess.run(['java', '-cp', os.pathsep.join([str(jar), deps[1]]), 'FixtureKt'], check=True)
 

@@ -9,9 +9,15 @@ assert 'credentials.remember(resolvedUrls,user,password)' in discovery
 assert 'credentials.forUrl(endpoint.url)' in discovery
 assert 'closed=true\n        credentials.clear()' in discovery
 assert 'val entered=scan.credentialsFor(endpoint)' in editor
-assert 'val savedEndpoint=endpoint.url==value("${prefix}_url")' in editor
-assert 'entered?.user?:if(savedEndpoint)value("${prefix}_remote_user") else ""' in editor
-assert 'entered?.password?:if(savedEndpoint)value("${prefix}_remote_pass") else ""' in editor
+# Stored credentials stay in the backend. Selection passes only an explicit
+# reuse request when the form has no pending edits.
+assert 'val user=entered?.user.orEmpty()' in editor
+assert 'val password=entered?.password.orEmpty()' in editor
+assert 'if(entered==null && settings[panel].orEmpty().none{' in editor
+assert 'it.optString("value")!=it.optString("original")})resolveDiscovery(scan,endpoint,"","",reuseSaved=true)' in editor
+assert 'if((background||reuseSaved)&&(panel!=originPanel||inputs()!=originalInputs))' in editor
+assert '.put("reuseSaved",reuseSaved)' in discovery
+assert 'else if(result.optBoolean("verified"))onVerified(if(reuseSaved)endpoint.copy(' in discovery
 probe='''package io.github.yawasau.speedbackup.webview;
 import java.util.*;
 public class CredentialsProbe {

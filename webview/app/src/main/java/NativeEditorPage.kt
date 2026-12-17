@@ -5,6 +5,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 
 internal class NativeEditorPage(private val session:NativeSession,private val context:Context):NativePage {
+    override val awaitHostNavigationAfterFinish:Boolean get()=::manager.isInitialized&&manager.optBoolean("managed")&&!form.authSetup
     private val c get()=session.controls
     private val selection=NativeSelection(context)
     private val form=NativeSettingsForm(context,session.catalog)
@@ -87,10 +88,10 @@ internal class NativeEditorPage(private val session:NativeSession,private val co
     private var timeline=obj("sources" to JSONArray(),"targets" to JSONArray())
     private val icons=HashMap<String,String>()
     private val closed=java.util.concurrent.atomic.AtomicBoolean()
+    private var iconFailures=0
     private var iconsRetryAt=0L
     private var iconsRetry:java.util.concurrent.ScheduledFuture<*>?=null
-    private var iconsReady=false
-    private val iconSettled=HashSet<String>()
+    @Volatile private var iconTransport:NativeApi?=null
     private var iconsPreload:java.util.concurrent.ScheduledFuture<*>?=null
     private var lastDraft=""
     private var draftDirty=false
@@ -148,21 +149,10 @@ internal class NativeEditorPage(private val session:NativeSession,private val co
         fun value(key:String)=fields.firstOrNull{it.optString("key")==key}?.optString("value").orEmpty()
         val protocol=value("remote_type")
         autoConnectionPending=""
-        if(value("remote_address_mode")!="auto"||protocol !in setOf("smb","webdav"))return
+        if(value("remote_tracking_preference")!="auto"||protocol !in setOf("smb","webdav"))return
         if(!lanAvailable){autoConnectionPending=panel;session.status=networkMessage;session.emit();return}
-        val url=value("${protocol}_url");val user=value("${protocol}_remote_user");val password=value("${protocol}_remote_pass")
-        // Only the previously configured endpoint may receive stored credentials without a new selection.
-        if(url.isNotBlank()&&user.isNotEmpty()&&password.isNotEmpty()&&value("remote_${protocol}_identity").isNotBlank()){
-            discovery?.close();discoveryLogin=null;c.forgetPrefix("discovery:")
-            silentDiscovery=true
-            val discoveryProtocol=if(protocol=="smb")"SMB" else "WebDAV"
-            val scan=NativeDiscovery(session,discoveryProtocol);discovery=scan
-            val host=runCatching{java.net.URI(url).host}.getOrNull().orEmpty()
-            resolveDiscovery(scan,NativeDiscovery.Endpoint("",discoveryProtocol,host,url,value("remote_${protocol}_identity")),user,password)
-        }else{
-            openDiscovery()
-        }
-        session.emit()
+        // Never submit a saved password to a recycled IP to bootstrap trust.
+        openDiscovery()
     }
     private data class DiscoveryLogin(val endpoint:NativeDiscovery.Endpoint,var user:String,var password:String,val message:String)
     private var discoveryLogin:DiscoveryLogin?=null
@@ -171,48 +161,67 @@ internal class NativeEditorPage(private val session:NativeSession,private val co
         discoveryLogin=DiscoveryLogin(endpoint,user,password,message)
         session.emit()
     }
-    private fun resolveDiscovery(scan:NativeDiscovery,endpoint:NativeDiscovery.Endpoint,user:String,password:String){
+    private fun resolveDiscovery(scan:NativeDiscovery,endpoint:NativeDiscovery.Endpoint,user:String,password:String,reuseSaved:Boolean=false){
         val background=silentDiscovery
         val originPanel=panel
         val prefix=if(endpoint.type=="SMB")"smb" else "webdav"
-        val watched=setOf("remote_type","remote_address_mode","remote_${prefix}_identity","${prefix}_url","${prefix}_remote_user","${prefix}_remote_pass")
+        val watched=setOf("remote_type","remote_address_mode","remote_tracking_preference","remote_${prefix}_identity","${prefix}_url","${prefix}_remote_user","${prefix}_remote_pass")
         fun inputs()=settings[originPanel].orEmpty().filter{it.optString("key") in watched}.map{it.optString("key") to it.optString("value")}
         val originalInputs=inputs()
         if(background)backgroundInputMatches={panel==originPanel&&inputs()==originalInputs}
         fun current():Boolean {
             if(closed.get()||session.finished||!lanAvailable||discovery!==scan)return false
-            if(background&&(panel!=originPanel||inputs()!=originalInputs)){
+            if((background||reuseSaved)&&(panel!=originPanel||inputs()!=originalInputs)){
                 scan.close();discovery=null;session.emit();return false
             }
             return true
         }
         scan.resolve(endpoint,user,password,{target,error->
             if(current()){requestDiscoveryLogin(target,error,user,password)}
-        },onUnavailable={if(background&&current())openDiscovery()}){verified->
+        },onUnavailable={
+            if(current()){
+                if(background)openDiscovery()
+                else if(reuseSaved&&scan.needsRescan&&scan.routeConflict==null){
+                    session.status="暫時無法確認設備，已保留原連線。可重新掃描或選擇手動設定。"
+                }
+                else if(scan.routeConflict===endpoint){
+                    session.confirm("確認使用此固定地址？\n"+endpoint.url+"\n"+endpoint.fixedWarning){
+                        if(current()&&panel==originPanel&&inputs()==originalInputs&&scan.routeConflict===endpoint){
+                            resolveDiscovery(scan,endpoint.fixedAddress(),user,password)
+                        }
+                    }
+                }
+            }
+        },reuseSaved=reuseSaved){verified->
             fun saveVerified(){
                 if(!current())return
                 val prefix=if(endpoint.type=="SMB")"smb" else "webdav"
-                settings.getValue(panel).forEach{field->when(field.optString("key")){
+                if(!reuseSaved)settings.getValue(panel).forEach{field->when(field.optString("key")){
                     "${prefix}_remote_user"->field.put("value",user)
                     "${prefix}_remote_pass"->field.put("value",password)
                 }}
                 acceptDiscovery(scan,verified)
                 if(discovery==null){
-                    val keys=setOf("remote_type","remote_address_mode","remote_${prefix}_identity","${prefix}_url","${prefix}_remote_user","${prefix}_remote_pass")
+                    val keys=setOf("remote_type","remote_address_mode","remote_tracking_preference","remote_${prefix}_identity","${prefix}_url","${prefix}_remote_user","${prefix}_remote_pass")
                     val fields=settings.getValue(panel)
                     val saved=fields.map{field->JSONObject(field.toString()).apply{if(optString("key") !in keys)put("value",getString("original"))}}
                     try {
                         session.api.post("save-$panel",encodeSettings(saved))
                         fields.filter{it.optString("key") in keys}.forEach{it.put("original",it.getString("value"))}
-                        session.status="連線驗證成功，地址與帳密已儲存。"
+                        session.status=if(verified.confirmedFixed||verified.identity.isEmpty())"已儲存固定地址與帳密，保留原有追蹤偏好。" else "連線驗證成功，地址與帳密已儲存。"
                         changed()
                     }catch(_:Exception){session.status="連線可用，但設定儲存失敗；內容已保留，請重試儲存。";session.emit()}
                 }
             }
             if(!current())return@resolve
-            val auto=inputs().any{it.first=="remote_address_mode"&&it.second=="auto"}
-            if(auto&&verified.type=="WebDAV"&&verified.identity.isEmpty()){
-                session.confirm("此 WebDAV 服務未提供設備識別，無法在 IP 變更後追蹤。要關閉自動發現並使用此固定地址嗎？"){saveVerified()}
+            if(background&&(verified.identity.isBlank()||verified.identity!=endpoint.identity||verified.confirmedFixed)){
+                session.diagnostic("native-tracking:background:identity-missing")
+                openDiscovery()
+                return@resolve
+            }
+            val auto=inputs().any{it.first=="remote_tracking_preference"&&it.second=="auto"}
+            if(auto&&!verified.confirmedFixed&&verified.identity.isEmpty()){
+                session.confirm("此服務未提供設備識別，暫時無法追蹤 IP。要改用固定地址並保留自動追蹤偏好嗎？"){saveVerified()}
             }else saveVerified()
         }
     }
@@ -222,14 +231,17 @@ internal class NativeEditorPage(private val session:NativeSession,private val co
         val rows=endpoints.mapIndexed { index, endpoint ->
             c.group("discovery:result:${endpoint.url}","setting",listOf(c.button("discovery:select:${endpoint.url}","選擇此地址",scan.resolving||!lanAvailable){
                 if(!lanAvailable||discovery!==scan||scan.endpoints.none{it.url==endpoint.url})return@button
-                val fields=settings.getValue(panel)
-                val prefix=NativeDiscovery.protocolKey(endpoint.type)
-                fun value(key:String)=fields.firstOrNull{it.optString("key")==key}?.optString("value").orEmpty()
+                if(scan.needsRescan&&scan.routeConflict==null){
+                    session.confirm("尚未確認伺服器識別。要手動驗證此設備嗎？"){
+                        if(discovery===scan&&lanAvailable){scan.allowManualEntry();requestDiscoveryLogin(endpoint,"請確認設備後輸入帳密。","","")}
+                    }
+                    return@button
+                }
                 val entered=scan.credentialsFor(endpoint)
-                val savedEndpoint=endpoint.url==value("${prefix}_url")
-                val user=entered?.user?:if(savedEndpoint)value("${prefix}_remote_user") else ""
-                val password=entered?.password?:if(savedEndpoint)value("${prefix}_remote_pass") else ""
-                if(user.isEmpty()||password.isEmpty())requestDiscoveryLogin(endpoint,"請輸入此設備的登入帳密；若服務允許匿名存取，可留空後驗證。",user,password)
+                val user=entered?.user.orEmpty()
+                val password=entered?.password.orEmpty()
+                if(entered==null && settings[panel].orEmpty().none{it.optString("key") in setOf("webdav_remote_user","webdav_remote_pass","smb_remote_user","smb_remote_pass") && it.optString("value")!=it.optString("original")})resolveDiscovery(scan,endpoint,"","",reuseSaved=true)
+                else if(user.isEmpty()||password.isEmpty())requestDiscoveryLogin(endpoint,"請驗證此設備的登入帳密。",user,password)
                 else resolveDiscovery(scan,endpoint,user,password)
             }.put("navigation",true)),endpoint.title).put("iconKey",NativeDiscovery.iconKey(endpoint.type)).put("detail",endpoint.url).put("translateDetail",false).put("first",index==0).put("last",index==endpoints.lastIndex)
         }
@@ -254,16 +266,17 @@ internal class NativeEditorPage(private val session:NativeSession,private val co
     }
     private fun acceptDiscovery(scan:NativeDiscovery,endpoint:NativeDiscovery.Endpoint){
                 val fields=settings.getValue(panel)
-                val auto=fields.firstOrNull{it.optString("key")=="remote_address_mode"}?.optString("value")=="auto"
-                if(auto&&endpoint.identity.isEmpty()&&endpoint.type!="WebDAV"){session.status="此地址尚未取得設備識別，請稍候或使用手動地址。";session.emit();return}
-                val fixedWebdav=auto&&endpoint.identity.isEmpty()&&endpoint.type=="WebDAV"
+                val auto=fields.firstOrNull{it.optString("key")=="remote_tracking_preference"}?.optString("value")=="auto"
+                val fixedAddress=!auto||endpoint.confirmedFixed||endpoint.identity.isEmpty()
                 val identity=fields.firstOrNull{it.optString("key")==if(endpoint.type=="SMB")"remote_smb_identity" else "remote_webdav_identity"}
                 if(auto&&identity==null){session.status="設定缺少設備識別欄位，請重新開啟 SpeedBackup 以更新設定。";session.emit();return}
                 val key=if(endpoint.type=="SMB")"smb_url" else "webdav_url"
                 val target=fields.firstOrNull{it.optString("key")==key}
                 val protocol=fields.firstOrNull{it.optString("key")=="remote_type"}
                 if(target==null||protocol==null){session.status="此設定不包含 ${endpoint.type} 地址欄位，請返回手動設定。";session.emit();return}
-                if(fixedWebdav)fields.firstOrNull{it.optString("key")=="remote_address_mode"}?.put("value","manual")
+                fields.firstOrNull{it.optString("key")=="remote_address_mode"}?.put("value",if(fixedAddress)"manual" else "auto")
+                val reason=when{!auto->"disabled";endpoint.confirmedFixed->"route-confirmed";endpoint.identity.isEmpty()->"missing-identity";else->"identified"}
+                session.diagnostic("native-tracking:editor:${NativeDiscovery.protocolKey(endpoint.type)}:$reason")
                 identity?.put("value",endpoint.identity)
                 target.put("value",endpoint.url)
                 protocol.put("value",if(endpoint.type=="SMB")"smb" else "webdav")
@@ -271,7 +284,7 @@ internal class NativeEditorPage(private val session:NativeSession,private val co
                 // shrinking a full settings page here also reuses/clamps its scroll state
                 // and makes Save finish the editor instead of returning to that page.
                 scan.close();discovery=null
-                session.status=if(fixedWebdav)"已確認完整地址；此服務使用固定地址，儲存設定後即可使用。" else "已確認並填入完整地址，儲存設定後即可使用。"
+                session.status=if(fixedAddress)"已確認完整地址；此服務使用固定地址，儲存設定後即可使用。" else "已確認並填入完整地址，儲存設定後即可使用。"
                 changed()
     }
     private var editing:JSONObject?=null
@@ -287,7 +300,7 @@ internal class NativeEditorPage(private val session:NativeSession,private val co
         val userValue=settings[panel]?.firstOrNull { it.optString("key")=="user" }?.optString("value")
         val user=if(userValue.isNullOrBlank()) android.os.Process.myUid()/100000 else userValue.toIntOrNull()
         if(user==null || user<0){session.status="請先選擇有效的 Android 使用者";session.emit();return}
-        val picker=InstalledPackagePicker(user,field.getString("key")=="system",editRows.map { it.value })
+        val picker=InstalledPackagePicker(user,field.getString("key"),editRows.map { it.value })
         packagePicker=picker
         session.emit()
         Thread({
@@ -336,10 +349,10 @@ internal class NativeEditorPage(private val session:NativeSession,private val co
         }
         val pages=if(lastPage>0)listOf(c.group("rows:pages","row",listOf(
             c.button("rows:previous","上一頁",rowPage==0){if(editing===field){changeRowPage((rowPage-1).coerceAtLeast(0));session.emit()}},
-            c.node("rows:count","text","${rowPage+1} / ${lastPage+1}"),
+            c.node("rows:count","text","${rowPage+1} / ${lastPage+1}").put("centerLabel",true),
             c.button("rows:next","下一頁",rowPage==lastPage){if(editing===field){changeRowPage((rowPage+1).coerceAtMost(lastPage));session.emit()}})))else emptyList()
         return c.screen("editor:rows:${field.getString("key")}",session.catalog.label(field.getString("key")),
-            listOf(c.button("rows:packages","從已安裝應用選取"){if(editing===field)pickPackages(field,true)}.put("navigation",true),c.node("rows:help","text","每行一個項目；保留 # 註釋與原有順序。"))+pages+rows,
+            listOf(c.button("rows:packages","從已安裝應用選取"){if(editing===field)pickPackages(field,true)}.put("navigation",true),c.node("rows:help","text","每行一個項目；保留 # 註釋與原有順序。"))+rows+pages,
             listOf(c.button("rows:add","新增一行"){if(editing===field){editRows.add(ListRow(++nextRowId,""));val last=(editRows.size-1)/100;if(rowPage!=last)changeRowPage(last);session.emit()}},
                 c.button("rows:cancel","取消"){if(editing===field){editing=null;c.forgetPrefix("rows:item:");session.emit()}},
                 c.button("rows:save","確定"){if(editing===field){field.put("value",editRows.joinToString("\n"){it.value});editing=null;c.forgetPrefix("rows:item:");settingChanged()}}.put("materialPrimary",true)),
@@ -348,12 +361,14 @@ internal class NativeEditorPage(private val session:NativeSession,private val co
     private val mode get()=manager.optString("mode")
     private val flow get()=manager.optString("flow")
     private val isRestoreSelection get()=flow.isNotEmpty() && flow!="backup"
+    private val supportsAppBadgeSort get()=flow in setOf("backup","restore","remote")
     private val single get()=mode in setOf("remote","media","remote-delete")
     override fun load(){
         manager=JSONObject(session.api.get("manager"))
         form.authSetup=manager.optBoolean("authSetup");form.connectionSetup=manager.optBoolean("discoverySetup")||form.authSetup
         selection.load(session.api.get("list"),session.api.get("draft"),single,manager.optString("choiceScope"),manager.optString("extras"),manager.optString("choiceBefore"),manager.optString("choiceRevision"))
-        if(isRestoreSelection && selection.sort=="size"){
+        if((isRestoreSelection && selection.sort=="size") ||
+            (!supportsAppBadgeSort && appBadgeSortOptions.any { it.first == selection.sort })){
             selection.sort="name"
             selection.page=0
         }
@@ -380,63 +395,51 @@ internal class NativeEditorPage(private val session:NativeSession,private val co
                 settings[key]?.find{it.getString("key")==saved.optString("key")&&it.getString("key") in setOf("Custom_path","Output_path","list_location")&&it.getString("value")==saved.optString("base")}?.let{field->picker=NativePickerController(session,key,field,saved){picker=null;settingChanged()};picker!!.loadInitial()}
             }
         }
-        // Publish an initial loading document so Binder navigation can acknowledge
-        // before the same controller services icon requests. Never expose blank app rows.
+        // List contents are local. Publish rows before optional icon IPC.
         startSizes()
-        session.later(0){try{prepareIcons()}finally{iconsReady=true};session.emit()}
+        session.later(0){prepareIcons()}
     }
     private fun pagePackages():List<String> {
         val found=selection.filtered()
         selection.page=selection.page.coerceIn(0,((found.size+99)/100-1).coerceAtLeast(0))
         return found.drop(selection.page*100).take(100).map{it.getString("pkg")}
     }
-    private fun fetchIcons(packages:List<String>):Boolean {
-        val missing=packages.filter{!it.startsWith("removed:")&&!it.startsWith("@picker:")&&it !in icons}.take(12)
-        if(missing.isEmpty())return true
-        if(android.os.SystemClock.elapsedRealtime()<iconsRetryAt){iconSettled.addAll(pagePackages());return false}
-        try{
-            val data=JSONObject(session.api.post("icons",missing.joinToString("\n")))
-            missing.forEach{icons[it]=data.optString(it)}
-            iconsRetry?.cancel(false);iconsRetry=null;iconsRetryAt=0
-        }catch(e:Exception){
-            iconsRetryAt=android.os.SystemClock.elapsedRealtime()+10000
-            iconsRetry?.cancel(false)
-            iconsRetry=session.later(10000){if(!closed.get()&&!session.finished){prepareIcons();session.emit()}}
-            session.diagnostic("native-icons-failed")
-            // A failed service must not hide the list indefinitely. These rows use
-            // the existing fallback glyph until a successful, bounded retry.
-            iconSettled.addAll(pagePackages())
-            return false
-        }
-        // Decode before publishing actual app rows, never on the Compose thread.
-        missing.forEach{icons[it]?.takeIf{value->value.isNotEmpty()}?.let{NativeIconCache.decode(it)}}
-        iconSettled.addAll(missing)
-        return true
-    }
     private fun prepareIcons(){
         iconsPreload?.cancel(false);iconsPreload=null
-        if(closed.get()||session.finished||panel!="apps"||mode=="media")return
-        val first=pagePackages().take(12)
-        fetchIcons(first)
-        // Rehydrate content-keyed cache after eviction, preserving icons on return.
-        first.forEach{icons[it]?.takeIf{v->v.isNotEmpty()}?.let{NativeIconCache.decode(it)}}
-        scheduleIconPreload()
-    }
-    private fun scheduleIconPreload(){
-        if(closed.get()||session.finished||panel!="apps"||mode=="media"||android.os.SystemClock.elapsedRealtime()<iconsRetryAt)return
-        iconsPreload=session.later(40){
-            iconsPreload=null
-            if(!closed.get()&&!session.finished&&panel=="apps"){
-                val current=pagePackages()
-                val next=selection.filtered().drop((selection.page+1)*100).take(12).map{it.getString("pkg")}
-                val pending=(current+next).filter{!it.startsWith("removed:")&&!it.startsWith("@picker:")&&it !in icons}.take(12)
-                if(pending.isNotEmpty()){
-                    val ok=fetchIcons(pending)
-                    if(pending.any{it in current})session.emit()
-                    if(ok)scheduleIconPreload()
+        if(closed.get()||session.finished||panel!="apps"||mode=="media"||iconTransport!=null)return
+        if(android.os.SystemClock.elapsedRealtime()<iconsRetryAt)return
+        val current=pagePackages()
+        val next=selection.filtered().drop((selection.page+1)*100).take(12).map{it.getString("pkg")}
+        val pending=(current+next).filter{!it.startsWith("removed:")&&!it.startsWith("@picker:")&&it !in icons}.take(12)
+        if(pending.isEmpty())return
+        val api=session.api.fork()
+        iconTransport=api
+        if(closed.get()){api.close();return}
+        Thread({
+            val result=try{
+                val data=JSONObject(api.post("icons",pending.joinToString("\n")))
+                pending.associateWith{data.optString(it)}.also{batch->
+                    batch.values.filter{it.isNotEmpty()}.forEach{NativeIconCache.decode(it)}
+                }
+            }catch(_:Exception){null}finally{api.close()}
+            session.execute{
+                if(iconTransport===api)iconTransport=null
+                if(!closed.get()&&!session.finished){
+                    if(result==null){
+                        session.diagnostic("native-icons-failed")
+                        val delay=500L shl iconFailures.coerceAtMost(3)
+                        iconsRetryAt=android.os.SystemClock.elapsedRealtime()+delay
+                        iconsRetry?.cancel(false)
+                        if(++iconFailures<=4)iconsRetry=session.later(delay){prepareIcons()}
+                    }else{
+                        iconFailures=0;iconsRetryAt=0L
+                        icons.putAll(result)
+                        if(panel=="apps"&&pagePackages().any{it in result})session.emit()
+                        iconsPreload=session.later(40){prepareIcons()}
+                    }
                 }
             }
-        }
+        },"editor-icons").apply{isDaemon=true;start()}
     }
     private fun openSettings(key:String){
         form.authSetup=manager.optBoolean("authSetup");form.connectionSetup=manager.optBoolean("discoverySetup")||form.authSetup
@@ -552,7 +555,7 @@ internal class NativeEditorPage(private val session:NativeSession,private val co
         if(kind in setOf("cross","merge"))require(sources.isNotEmpty()&&(kind!="cross"||sources.size==1)&&sources.all{id->timeline.getJSONArray("sources").modelObjects().any{it.getString("id")==id}}){"請選擇時間軸來源帳號"}
         return "\n@timeline\t$kind\t$target\t${sources.joinToString(",")}"
     }
-    private fun appNodes(selectedCount:Int):List<JSONObject>{
+    private fun appNodes(selectedCount:Int,found:List<JSONObject>):List<JSONObject>{
         val totalCount=selection.apps.size
         val unselectedCount=(totalCount-selectedCount).coerceAtLeast(0)
         val nodes=mutableListOf(c.input("apps:search","搜尋應用名稱或包名",selection.search){selection.search=it;selection.page=0;changed()}.put("inGroup",true).put("search",true).put("placeholder","搜尋應用名稱或包名"))
@@ -561,15 +564,17 @@ internal class NativeEditorPage(private val session:NativeSession,private val co
             add("name" to "名稱（預設）")
             if(!isRestoreSelection)add("size" to "容量由大到小")
             add("selected" to "已選優先")
+            if(supportsAppBadgeSort)addAll(appBadgeSortOptions)
         }
         nodes+=c.select("apps:sort","排序方式",selection.sort,sortOptions){selection.sort=it;selection.page=0;changed()}
-        val found=selection.filtered();val pages=((found.size+99)/100).coerceAtLeast(1);selection.page=selection.page.coerceIn(0,pages-1)
-        val countBadge=if(selection.search.isNotBlank())"${found.size} · $selectedCount/$totalCount" else "$selectedCount / $totalCount"
-        nodes+=c.node("apps:count","text",countBadge).put("muted",true)
+        val pages=((found.size+99)/100).coerceAtLeast(1)
+        if(selection.search.isNotBlank()){
+            val countBadge="${found.size} · $selectedCount/$totalCount"
+            nodes+=c.node("apps:count","text",countBadge).put("muted",true)
+        }
         val controls=c.group("apps:controls","controls",nodes.toList());nodes.clear();nodes+=controls
         val pageApps=found.drop(selection.page*100).take(100)
-        val readyApps=if(mode=="media")pageApps else pageApps.takeWhile{it.getString("pkg").let{id->id.startsWith("removed:")||id.startsWith("@picker:")||id in iconSettled}}
-        for(app in readyApps){
+        for(app in pageApps){
             val id=app.getString("pkg");val removed=app.optBoolean("removed")||app.optBoolean("missingMetadata");val selected=app.getBoolean("selected");val apk=app.getBoolean("apk")
             val appSingle=id.startsWith("@picker:") || single&&!app.optBoolean("apkSupported")
             val children=mutableListOf<JSONObject>()
@@ -592,7 +597,6 @@ internal class NativeEditorPage(private val session:NativeSession,private val co
             }
             nodes+=c.group("apps:empty","card",emptyChildren)
         }
-        if(readyApps.size<pageApps.size)nodes+=c.node("apps:icons-loading","loading","正在載入其餘應用圖示…").put("indicator","orbit").put("muted",true)
         if(pages>1)nodes+=c.group("apps:paging","row",listOf(c.button("apps:prev","上一頁",selection.page==0){selection.page--;changed()},c.node("apps:page","text","${selection.page+1} / $pages").put("centerLabel",true),c.button("apps:next","下一頁",selection.page+1>=pages){selection.page++;changed()}))
         return nodes
     }
@@ -625,12 +629,17 @@ internal class NativeEditorPage(private val session:NativeSession,private val co
         if(flow.isEmpty()&&!form.authSetup)session.confirm(if(mode=="remote-delete")"提交所選備份？接下來會顯示刪除清單，需兩次確認才會刪除。" else "儲存並返回？各檔案分別儲存；中途失敗時已儲存的檔案會保留。",run)else run()
     }
     override fun render(model:JSONObject){
+        // A restored page may vanish after filtering. Resolve it once before
+        // producing either the document key or its predictive Back destination.
+        val visibleApps=if(panel=="apps")selection.filtered() else emptyList()
+        if(panel=="apps")selection.page=selection.page.coerceIn(0,((visibleApps.size+99)/100-1).coerceAtLeast(0))
         val baseRoute="editor:$panel:${if(panel=="apps")selection.page else "settings"}"
         // Only a managed editor whose Back returns directly to the menu (no confirm dialog)
         // can advertise predictive back to its parent menu. Flow pickers (backup/restore)
         // cancel directly without confirmation even when app selections changed.
         val stats by lazy(LazyThreadSafetyMode.NONE) { selection.summary() }
         val settingsEdits=settingsChanged()
+        if(mode=="remote-delete")model.put("remoteManagementPicker",true)
         model.put("returnToMenu",manager.optBoolean("managed")&&!form.authSetup&&
             !submissionUnknown&&!discoveryVisible()&&editing==null&&picker==null&&
             !(panel!="apps"&&manager.optString("panel")=="manager")&&
@@ -647,12 +656,6 @@ internal class NativeEditorPage(private val session:NativeSession,private val co
             else->"" // Cancel can require confirmation or close an external session.
         })
         // Rendering must never schedule writes or retry failed requests.
-        if(!iconsReady&&panel=="apps"&&mode!="media"){
-            pagePackages() // Clamp the restored page before assigning its stable route.
-            model.put("screen",c.screen("editor:apps","載入應用清單",listOf(c.node("editor:loading:message","loading","正在準備應用圖示…").put("indicator","orbit")),emptyList()).put("appPage",selection.page))
-            model.put("sectionRoute","editor:apps:${selection.page}")
-            return
-        }
         if(discoveryVisible()){model.put("screen",discoveryScreen()).put("sectionRoute","editor:discovery");return}
         picker?.let{model.put("picker",it.model());model.put("sectionRoute","picker:${it.identity}");return}
         editing?.let { field ->
@@ -674,7 +677,7 @@ internal class NativeEditorPage(private val session:NativeSession,private val co
             },{pickPackages(field,pickerFromRows)})
             model.put("screen",screen);return
         }
-        val nodes=if(panel=="apps")appNodes(stats.selected) else form.rows(panel,if(manager.optBoolean("discoverySetup"))settings.getValue(panel).filter{it.optString("key") in setOf("remote_type","remote_address_mode","remote_smb_identity","remote_webdav_identity","smb_url","smb_remote_user","smb_remote_pass","webdav_url","webdav_remote_user","webdav_remote_pass")}else settings.getValue(panel),c,{settingChanged()},{field->
+        val nodes=if(panel=="apps")appNodes(stats.selected,visibleApps) else form.rows(panel,if(manager.optBoolean("discoverySetup"))settings.getValue(panel).filter{it.optString("key") in setOf("remote_type","remote_address_mode","remote_tracking_preference","remote_smb_identity","remote_webdav_identity","smb_url","smb_remote_user","smb_remote_pass","webdav_url","webdav_remote_user","webdav_remote_pass")}else settings.getValue(panel),c,{settingChanged()},{field->
             picker=NativePickerController(session,panel,field){picker=null;settingChanged()};picker!!.loadInitial();changed()
         },{field->openList(field)},{openDiscovery()},lanAvailable,networkMessage,{startAutoConnection()})
         val tabs=if(manager.optString("panel")=="manager" || (manager.optString("panel")=="settings" && manager.optBoolean("backup") && manager.optBoolean("restore") && !form.connectionSetup))listOf("backup" to "備份","restore" to "恢復").filter{manager.optBoolean(it.first)}.map{(key,label)->c.button("editor:panel:$key",label,session.finished){openSettings(key);changed()}.put("selected",key==panel)} else emptyList()
@@ -693,7 +696,7 @@ internal class NativeEditorPage(private val session:NativeSession,private val co
         val hint=if(form.authSetup){if(count>0)"帳密尚未儲存" else "目前儲存的帳密未通過認證，請檢查使用者名稱與密碼。"}else appSummary+if(flow in setOf("restore","remote"))"\n恢復前請記得開啟目的 Google 帳號的時間軸，否則可能看不到歷史紀錄。" else ""
         val screen=c.screen("editor:$panel",title,(if(tabs.isNotEmpty())listOf(c.group("editor:tabs","row",tabs))else emptyList())+nodes,if(autoSaveSettings)emptyList() else listOf(c.button("editor:cancel",if(form.authSetup)"返回" else "取消",session.finished){cancel()},c.button("editor:save",label,session.finished||submissionUnknown||(mode=="remote-delete" && stats.active==0)){save()}.put(if(mode=="remote-delete")"destructive" else "materialPrimary",true)),session.status.ifEmpty{if(autoSaveSettings)"" else hint})
         if(panel=="apps")screen.put("appPage",selection.page)
-        model.put("screen",screen).put("sectionRoute","editor:$panel:${if(panel=="apps")selection.page else "settings"}")
+        model.put("screen",screen).put("sectionRoute",baseRoute)
     }
     override fun action(value:String){if(value.startsWith("picker:")){picker?.action(JSONObject(value.substringAfter(':')));changed();return};when(value){"cancel"->cancel();"back"->back();"save"->if(autoSaveSettings)settingChanged() else save()}}
     override fun back(){
@@ -719,13 +722,14 @@ internal class NativeEditorPage(private val session:NativeSession,private val co
     private fun cancel(){
         if(submissionUnknown){session.exit();return}
         if(silentDiscovery){discovery?.close();discovery=null}
-        val cancel={session.finish(session.api.post("cancel",""),returning=manager.optBoolean("managed")&&!form.authSetup)}
+        val returning=manager.optBoolean("managed")&&!form.authSetup
+        val cancel={val reply=session.api.post("cancel","");session.finish(reply,returning=returning)}
         if(form.authSetup || flow.isNotEmpty() && settingsChanged()==0)cancel() else if(selection.changed().isNotEmpty()||settingsChanged()>0||selection.timeline.optString("mode","match")!="match")session.confirm("取消並返回？未儲存修改將放棄；先前已儲存的設定會保留。",cancel)else cancel()
     }
     override fun tick(){
         if(android.os.SystemClock.elapsedRealtime()-pingAt>=30000){pingAt=android.os.SystemClock.elapsedRealtime();session.api.get("ping")}
     }
     override val tickIntervalMillis:Long get()=30000
-    override fun close(){closed.set(true);usersTransport?.close();stopSizes();stopNetwork();discovery?.close();iconsPreload?.cancel(false);iconsRetry?.cancel(false);draftTimer?.cancel(false)}
+    override fun close(){closed.set(true);iconTransport?.close();usersTransport?.close();stopSizes();stopNetwork();discovery?.close();iconsPreload?.cancel(false);iconsRetry?.cancel(false);draftTimer?.cancel(false)}
     override fun lifecycle(visible:Boolean){networkVisible=visible;if(visible)startNetwork() else stopNetwork();if(session.finished)return;try{flushDraft(!visible)}finally{session.api.post("lifecycle",if(visible)"visible" else "hidden")}}
 }

@@ -21,8 +21,9 @@ internal class NativeSession(private val context:Context,address:String,private 
     private var monitorAddress:String?=address
     private var monitorTicket=-1L
     private var monitorBusy=false
+    private var monitorEvent=0L
     private var monitorMessage=""
-        set(value){field=value;monitorBusy=false}
+        set(value){field=value;monitorBusy=false;monitorEvent++}
     private var monitorObserver:AutoCloseable?=null
     fun processMonitorTransparency():Int=appearance.values["monitor-transparency"]?.toIntOrNull()?.coerceIn(0,100)?:65
     fun setProcessMonitorTransparency(value:Int){
@@ -167,7 +168,9 @@ internal class NativeSession(private val context:Context,address:String,private 
     private var loadFailed=false
     private var dataLoaded=false
     private var sequence=0L
+    private var statusEvent=0L
     var status=""
+        set(value){field=value;statusEvent++}
     private var exportRequest=""
     private var exportSource=""
     private var exportingDiagnostics=false
@@ -269,6 +272,8 @@ internal class NativeSession(private val context:Context,address:String,private 
         if(page!=null&&!loadFailed)try{emit()}catch(_:Exception){listener.terminal(status)}else listener.terminal(status)
     }
     fun dispatch(id:String,eventEpoch:String){if(eventEpoch!=epoch||closed.get())return;execute{
+        // Notice expiry is presentation housekeeping, not a new user selection.
+        if(!id.startsWith("address-change:dismiss:"))(page as? NativeMenuPage)?.cancelBackupTap()
         if(id.startsWith("diagnostic-export:")){
             if(exportRequest.isEmpty())return@execute
             exportRequest=""
@@ -356,13 +361,32 @@ internal class NativeSession(private val context:Context,address:String,private 
             controls.button("confirm:accept","確定"){}.put("centerLabel",true).put("materialPrimary",true)
         )).put("dialogAction",true)
     )));emit()}
-    fun finish(message:String,returning:Boolean=false){returningToMenu=returning;handoffDeadline=android.os.SystemClock.elapsedRealtime()+HOST_HANDOFF_TIMEOUT_MS;finished=true;status=message;statePrefs.edit().remove(stateKey).apply();emit()}
+    private var awaitingReplacement=false
+    fun finish(message:String,returning:Boolean=false,exitImmediately:Boolean=false){
+        returningToMenu=returning
+        handoffDeadline=android.os.SystemClock.elapsedRealtime()+HOST_HANDOFF_TIMEOUT_MS
+        finished=true
+        status=message
+        statePrefs.edit().remove(stateKey).apply()
+        if(exitImmediately){exit();return}
+        // Keep the live page frozen during clean host handoff / return so buttons
+        // never briefly gray out or flash raw "closed" replies before replacement.
+        if((returning || page?.awaitHostNavigationAfterFinish==true) && dialog==null && !closing.get()){
+            awaitingReplacement=true
+            later(350){awaitingReplacement=false;emit()}
+        }else emit()
+    }
     fun background(){listener.background()}
     fun exit(){listener.exit()}
     fun openMainMenu(){listener.openMainMenu()}
     fun openLink(url:String){val u=java.net.URI(url);require(u.scheme=="https"&&!u.host.isNullOrEmpty()&&u.userInfo==null);listener.link(url)}
-    fun emit(){timing("NativeSession.emit"){
-        if(closing.get()||loadFailed||!dataLoaded)return
+    // Only coalesce identical foreground replays. Explicit refreshes and
+    // navigation events must still publish even if their payload is unchanged.
+    private var lastFrame:String?=null
+    private var lastLanguage:String?=null
+    fun emit()=publish(false)
+    private fun publish(replay:Boolean){timing("NativeSession.emit"){
+        if(closing.get()||loadFailed||!dataLoaded||awaitingReplacement)return
         controls.begin()
         val model=appearance.apply(obj("epoch" to epoch,"seq" to ++sequence,"resumeSession" to api.identity,"body" to JSONArray(),"buttons" to JSONArray(),"tabs" to false,"selected" to -1,"bottom" to 20,"hint" to listOf(status,
             NativeLanguage.text(monitorContext,monitorMessage)
@@ -374,7 +398,7 @@ internal class NativeSession(private val context:Context,address:String,private 
         // Keep its last live presentation available for navigation/back previews.
         model.put("handoffDeadline",handoffDeadline)
         if(returningToMenu)model.put("returningToMenu",true)
-        model.put("menuHandoff",finished&&page?.awaitHostNavigationAfterFinish==true&&model.has("menu"))
+        model.put("menuHandoff",finished&&page?.awaitHostNavigationAfterFinish==true&&!model.optBoolean("prompt")&&(model.has("menu")||model.has("screen")||model.has("speedtest")))
         val diagnosticBusy=exportingDiagnostics||sharingDiagnostics
         model.optJSONObject("screen")?.let{screen->
             if(diagnosticBusy&&status.isNotEmpty()){
@@ -384,6 +408,7 @@ internal class NativeSession(private val context:Context,address:String,private 
             if(monitorMessage.isNotEmpty())screen.getJSONArray("nodes").put(controls.node("session:monitor",if(monitorBusy)"loading" else "text",monitorMessage))
         }
         model.optJSONObject("menu")?.let{menu->
+            menu.put("statusEvent",statusEvent).put("monitorEvent",monitorEvent)
             menu.put("statusLoading",diagnosticBusy)
             menu.put("monitorStatus",monitorMessage).put("monitorLoading",monitorBusy)
         }
@@ -411,15 +436,26 @@ internal class NativeSession(private val context:Context,address:String,private 
         if(model.optJSONObject("screen")?.optJSONObject("dialog")!=null||model.optJSONObject("overlay")!=null)
             model.put("backRoute","").put("returnToMenu",false).put("backPanel",-1)
         // Detach nested mutable page state before publishing across threads.
-        val snapshot=JSONObject(model.toString())
-        catalog.localize(snapshot,appearance.values["language"]?:"zh-Hant")
+        val encoded=model.toString()
+        if(replay && language==lastLanguage && encoded==lastFrame)return@timing
+        val snapshot=JSONObject(encoded)
+        catalog.localize(snapshot,language)
         listener.model(snapshot)
+        lastLanguage=language
+        lastFrame=encoded.takeIf{it.length<=65536}
     }}
     fun refresh(){execute{emit()}}
-    fun lifecycle(visible:Boolean){diagnostic(if(visible)"native-visible" else "native-hidden");execute{
+    // Activity callbacks are main-thread ordered. Commit on the page executor
+    // only after a successful transition so a failed draft flush remains retryable.
+    private var requestedVisible:Boolean?=null
+    private var deliveredVisible:Boolean?=null
+    fun lifecycle(visible:Boolean){
+        if(requestedVisible==visible||closing.get())return
+        requestedVisible=visible
+        diagnostic(if(visible)"native-visible" else "native-hidden");execute{
         // loadDocument immediately supplies the Activity lifecycle. Sync once per
         // foreground entry, not both during startup and its queued visible event.
-        if(!loadFailed){page?.lifecycle(visible);if(visible&&page!=null)emit()}
+        if(!loadFailed&&page!=null){page?.lifecycle(visible);deliveredVisible=visible;if(visible)publish(true)}
     }}
     override fun close(){if(closing.compareAndSet(false,true)){
         monitorObserver?.close();monitorObserver=null
@@ -431,7 +467,7 @@ internal class NativeSession(private val context:Context,address:String,private 
         // Do not block Android's main thread. Root's draft lease prevents an old
         // window from overwriting a newly connected window during this flush.
         val deadline=Thread{try{Thread.sleep(2000)}catch(_:InterruptedException){return@Thread};closed.set(true);page?.close();api.close();executor.shutdownNow()}.apply{isDaemon=true;name="native-session-close";start()}
-        try{executor.execute{try{if(!loadFailed)page?.lifecycle(false)}catch(_:Exception){}finally{closed.set(true);page?.close();api.close();executor.shutdownNow();deadline.interrupt()}}}catch(_:java.util.concurrent.RejectedExecutionException){closed.set(true);page?.close();api.close()}
+        try{executor.execute{try{if(!loadFailed&&(deliveredVisible!=false||page is NativeEditorPage))page?.lifecycle(false)}catch(_:Exception){}finally{closed.set(true);page?.close();api.close();executor.shutdownNow();deadline.interrupt()}}}catch(_:java.util.concurrent.RejectedExecutionException){closed.set(true);page?.close();api.close()}
     }}
 }
 

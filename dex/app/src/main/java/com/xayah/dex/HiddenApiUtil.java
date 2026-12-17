@@ -127,7 +127,7 @@ public class HiddenApiUtil {
         DaemonOutput.current().println("  cgroupFreezeRestorePackage USER_ID PACKAGE  依 package 還原 cgroup freezer persistent state");
         DaemonOutput.current().println("  cgroupFreezeRestoreAll [REASON]  還原所有 cgroup freezer persistent state");
         DaemonOutput.current().println("  cgroupFreezeCleanupStale [REASON] [TTL_MS]  還原並清理過期 cgroup freezer persistent state");
-        DaemonOutput.current().println("  daemon-only commands: getPackageUid / appInventoryPkgUid / appInventoryPackageStatus / appInventoryPackageStatusBatch / appInventoryPackageFactsBatch / preRestorePackageStateBatch / installerContextFacts / restoreInstallFacts / restoreInstallPlan / restoreInstallPlanBatch / appInventoryPostInstallFactsBatch / appKillGuard / appWakeBlockStart / appWakeBlockStop / appWakeBlockStatus / appWakeBlockHold / appWakeBlockRestoreObserverToken / appWakeBlockRestorePackage / appWakeBlockRestoreAll / appWakeBlockCleanupStale / uidNetBlockStart / uidNetBlockStop / uidNetBlockStatus / uidNetBlockRestorePackage / uidNetBlockRestoreAll / uidNetBlockCleanupStale / uidNetBlockProbe / cgroupFreezeStart / cgroupFreezeRefreshPrimary / cgroupFreezeStop / cgroupFreezeStatus / cgroupFreezeDaemonEnsure / cgroupFreezeRestorePackage / cgroupFreezeRestoreAll / cgroupFreezeCleanupStale / processObserverWatch / processObserverStart / processObserverStop / processObserverBatchStart / processObserverBatchStop / processObserverBatchCleanupStale / processObserverRestoreSessionStart / processObserverStatus / processObserverTop / processObserverForeground / uidLiveState / uidObserverProbe / uidObserverWatch / packageLiveState / packageInstallSnapshot / packageRestrictionSnapshot / forceStopPackageVerify / hiddenApiRuntimeProbe / getInstallSourceInfo / installSessionCreate / installSessionCommit / forceStopPackageBatch");
+        DaemonOutput.current().println("  daemon-only commands: getPackageUid / appInventoryPkgUid / appInventoryPackageStatus / appInventoryPackageStatusBatch / appInventoryPackageFactsBatch / preRestorePackageStateBatch / installerContextFacts / restoreInstallFacts / restoreInstallPlan / restoreInstallPlanBatch / appInventoryPostInstallFactsBatch / appKillGuard / appWakeBlockStop / appWakeBlockStatus / appWakeBlockRestoreObserverToken / appWakeBlockRestorePackage / appWakeBlockRestoreAll / appWakeBlockCleanupStale / uidNetBlockStart / uidNetBlockStop / uidNetBlockStatus / uidNetBlockRestorePackage / uidNetBlockRestoreAll / uidNetBlockCleanupStale / uidNetBlockProbe / cgroupFreezeStart / cgroupFreezeRefreshPrimary / cgroupFreezeStop / cgroupFreezeStatus / cgroupFreezeDaemonEnsure / cgroupFreezeRestorePackage / cgroupFreezeRestoreAll / cgroupFreezeCleanupStale / processObserverWatch / processObserverStart / processObserverStop / processObserverBatchStart / processObserverBatchStop / processObserverBatchCleanupStale / processObserverRestoreSessionStart / processObserverStatus / processObserverTop / processObserverForeground / uidLiveState / uidObserverProbe / uidObserverWatch / packageLiveState / packageInstallSnapshot / packageRestrictionSnapshot / forceStopPackageVerify / hiddenApiRuntimeProbe / getInstallSourceInfo / installSessionCreate / installSessionCommit / forceStopPackageBatch");
         DaemonOutput.current().println("    上述熱路徑只能透過 HiddenApi daemon socket 呼叫，不再提供單次 app_process CLI fallback");
         DaemonOutput.current().println();
         DaemonOutput.current().println("  getInstalledPackagesAsUser USER_ID FILTER_FLAG(user|system|xposed) FORMAT(label|pkgName|flag)  取得安裝清單");
@@ -158,8 +158,8 @@ public class HiddenApiUtil {
         DaemonOutput.current().println("  uidNetBlockRestoreAll [REASON]  還原所有 UID 網路封鎖 snapshot");
         DaemonOutput.current().println("  uidNetBlockCleanupStale [REASON] [TTL_MS]  清理超過 TTL 的 UID 網路封鎖 snapshot，清理前先嘗試還原");
         DaemonOutput.current().println("  uidNetBlockProbe USER_ID PACKAGE  診斷 netpolicy/netd direct Binder 能力與實際 policy 常數");
-        DaemonOutput.current().println("  processObserverWatch USER_ID PACKAGE DURATION_MS [monitor|cgroup-freeze|stop-app|guard-stop|guard-stop-appops|guard-stop-restricted|kill|kill-stop|guard-kill|guard-kill-restricted] [LOG_PATH]  debug only：限時阻塞測試；tools 主流程請用 Start/Stop token lifecycle");
-        DaemonOutput.current().println("  processObserverStart USER_ID PACKAGE [monitor|cgroup-freeze|stop-app|guard-stop|guard-stop-appops|guard-stop-restricted|kill|kill-stop|guard-kill|guard-kill-restricted] [LOG_PATH]  daemon 內新增 global observer target；正式 tools app lifecycle 使用，Stop 時自動恢復 wake-block");
+        DaemonOutput.current().println("  processObserverWatch USER_ID PACKAGE DURATION_MS [monitor|cgroup-freeze|stop-app|guard-stop|kill|kill-stop|guard-kill|guard-kill-restricted] [LOG_PATH]  debug only：限時阻塞測試；tools 主流程請用 Start/Stop token lifecycle");
+        DaemonOutput.current().println("  processObserverStart USER_ID PACKAGE [monitor|cgroup-freeze|stop-app|guard-stop|kill|kill-stop|guard-kill|guard-kill-restricted] [LOG_PATH]  daemon 內新增 global observer target；正式 tools app lifecycle 使用，Stop 時自動恢復 wake-block");
         DaemonOutput.current().println("  processObserverStop TOKEN  停止 daemon 內 process observer");
         DaemonOutput.current().println("  processObserverBatchStart USER_ID SPEC_FILE  從 tab spec 一次新增多個 process observer target，降低 per-app root/unixsock round-trip");
         DaemonOutput.current().println("  processObserverBatchStop STATE_FILE [USER_ID] [SUMMARY_OUT]  依 tools 保存的 batch token state 一次停止多個 observer target，可輸出每 package summary TSV");
@@ -177,10 +177,8 @@ public class HiddenApiUtil {
         DaemonOutput.current().println("  uidObserverWatch USER_ID PACKAGE [DURATION_MS]  短時間註冊 IUidObserver 收集 UID 事件，debug only，planner=0");
         DaemonOutput.current().println("  forceStopPackageVerify USER_ID PACKAGE [TIMEOUT_MS]  force-stop 後直接驗證 alive/top 狀態，失敗交 native kill fallback");
         DaemonOutput.current().println("  appKillGuard USER_ID PACKAGE [stop-app|guard-stop|kill-stop|guard-kill]  單次執行 force-stop/killUid/killProcessGroup 並輸出 top-check/verify/killState");
-        DaemonOutput.current().println("  appWakeBlockStart USER_ID PACKAGE [normal|appops|restricted] [LOG_PATH]  daemon 內啟動短窗口喚醒阻擋，保存 AppOps/standby 原狀態");
-        DaemonOutput.current().println("  appWakeBlockStop TOKEN  恢復 appWakeBlockStart 保存的 AppOps/standby 狀態");
+        DaemonOutput.current().println("  appWakeBlockStop TOKEN  恢復舊版保存的 AppOps/standby 狀態");
         DaemonOutput.current().println("  appWakeBlockStatus  列出 daemon 內 wake-block 狀態");
-        DaemonOutput.current().println("  appWakeBlockHold USER_ID PACKAGE DURATION_MS [normal|appops|restricted] [LOG_PATH]  單次測試：套 wake-block、等待、再自動恢復");
         DaemonOutput.current().println("  appWakeBlockRestoreObserverToken TOKEN  從 Dex persistent snapshot 依 processObserver token 還原 wake-block");
         DaemonOutput.current().println("  appWakeBlockRestorePackage USER_ID PACKAGE  從 Dex persistent snapshot 依 package 還原 wake-block");
         DaemonOutput.current().println("  appWakeBlockRestoreAll  還原所有 Dex persistent wake-block snapshot");
@@ -317,7 +315,7 @@ public class HiddenApiUtil {
                 processObserverTop(args);
                 break;
             case "audioPlaybackState":
-                DaemonOutput.current().print(AudioPlaybackGuard.status(parseIntArg(args, 1, 0), args.length > 2 ? args[2] : ""));
+                DaemonOutput.current().print(AudioPlaybackGuard.status(requiredUser(args), args.length > 2 ? args[2] : ""));
                 break;
             case "processObserverForeground":
                 processObserverForeground(args);
@@ -347,17 +345,11 @@ public class HiddenApiUtil {
             case "appKillGuard":
                 appKillGuard(args);
                 break;
-            case "appWakeBlockStart":
-                appWakeBlockStart(args);
-                break;
             case "appWakeBlockStop":
                 appWakeBlockStop(args);
                 break;
             case "appWakeBlockStatus":
                 appWakeBlockStatus();
-                break;
-            case "appWakeBlockHold":
-                appWakeBlockHold(args);
                 break;
             case "appWakeBlockRestoreObserverToken":
                 appWakeBlockRestoreObserverToken(args);
@@ -525,14 +517,58 @@ public class HiddenApiUtil {
         }
     }
 
-    static synchronized DaemonRunResult runDaemonCommand(String command, byte[] bodyBytes) {
+    private static final Object INSTALL_SESSION_LOCK = new Object();
+
+    static DaemonRunResult runDaemonCommand(String command, byte[] bodyBytes) {
+        command = command == null ? "" : command.trim();
+        // Read-only lookup. Do not queue behind install/inventory or invalidate their caches.
+        if ("rootManagerLabel".equals(command)) {
+            String[] cmdArgs = commandArgs(command, requestBody(bodyBytes));
+            // A UID from the active kernel is the only lookup key. Never choose
+            // between shared UID packages or use the label for authorization.
+            try {
+                if (cmdArgs.length != 2) return new DaemonRunResult(1, "");
+                int uid = Integer.parseInt(cmdArgs[1]);
+                if (uid < 10000 || uid >= 100000) return new DaemonRunResult(1, "");
+                PackageManager pm = PackageManagerUtil.getPackageManager(HiddenApiHelper.getContext()).packageManager();
+                String[] names = pm.getPackagesForUid(uid);
+                if (names == null || names.length != 1) return new DaemonRunResult(0, "NO_UNIQUE_UID");
+                PackageManagerHidden hidden = Refine.unsafeCast(pm);
+                PackageInfo info = hidden.getPackageInfoAsUser(names[0], 0, 0);
+                if (info == null || info.applicationInfo == null || info.applicationInfo.uid != uid
+                        || !names[0].equals(info.packageName)) return new DaemonRunResult(1, "");
+                String label = info.applicationInfo.loadLabel(pm).toString();
+                if (label.length() > 128 || label.equals(names[0])) label = "";
+                return new DaemonRunResult(0, uid + "\t" + names[0] + "\t" + label);
+            } catch (Exception | LinkageError e) {
+                return new DaemonRunResult(1, "");
+            }
+        }
+        if (command.startsWith("installSession")) {
+            synchronized (INSTALL_SESSION_LOCK) {
+                if ("installSessionCommit".equals(command)) {
+                    // The commit polls PackageInstaller directly and can take a minute.
+                    clearRequestCaches();
+                    return captureCommand(command, commandArgs(command, requestBody(bodyBytes)));
+                }
+                return runSerialized(command, bodyBytes);
+            }
+        }
+        return runSerialized(command, bodyBytes);
+    }
+
+    private static synchronized void clearRequestCaches() {
         AppInventoryUtil.clearCache(); // Inventory is shared only within this request.
         sPackageInfoCache.clear();
         sPackageUidCache.clear();
         sPackageLabelCache.clear();
-        if (command == null) command = "";
-        command = command.trim();
-        String body = new String(bodyBytes == null ? new byte[0] : bodyBytes, StandardCharsets.UTF_8);
+    }
+
+    private static String requestBody(byte[] bodyBytes) {
+        return new String(bodyBytes == null ? new byte[0] : bodyBytes, StandardCharsets.UTF_8);
+    }
+
+    private static String[] commandArgs(String command, String body) {
         List<String> argsList = new ArrayList<>();
         argsList.add(command);
         if (!body.isEmpty()) {
@@ -543,7 +579,48 @@ public class HiddenApiUtil {
                 argsList.add(line);
             }
         }
-        String[] cmdArgs = argsList.toArray(new String[0]);
+        return argsList.toArray(new String[0]);
+    }
+
+    private static synchronized DaemonRunResult runSerialized(String command, byte[] bodyBytes) {
+        clearRequestCaches();
+        String body = requestBody(bodyBytes);
+        if ("guardLifecycleInline".equals(command)) {
+            String result = GuardLifecycle.inline(body);
+            return new DaemonRunResult(OperationResult.exitCode(result, "guard-lifecycle"), result);
+        }
+        String[] cmdArgs = commandArgs(command, body);
+        if ("scheduleActivity".equals(command) && body.isEmpty()) {
+            // This read-only probe must never interpret missing services as idle.
+            try {
+                Context context = HiddenApiHelper.getContext();
+                android.os.PowerManager power = context.getSystemService(android.os.PowerManager.class);
+                if (power.isInteractive()) return new DaemonRunResult(0, "awake\n");
+                android.telephony.TelephonyManager phone = context.getSystemService(android.telephony.TelephonyManager.class);
+                int call = phone.getCallState();
+                if (call == android.telephony.TelephonyManager.CALL_STATE_RINGING
+                        || call == android.telephony.TelephonyManager.CALL_STATE_OFFHOOK) {
+                    return new DaemonRunResult(0, "call\n");
+                }
+                android.media.AudioManager audio = context.getSystemService(android.media.AudioManager.class);
+                int mode = audio.getMode();
+                if (mode == android.media.AudioManager.MODE_IN_CALL
+                        || mode == android.media.AudioManager.MODE_IN_COMMUNICATION
+                        || mode == android.media.AudioManager.MODE_RINGTONE) {
+                    return new DaemonRunResult(0, "call\n");
+                }
+                if (call == android.telephony.TelephonyManager.CALL_STATE_IDLE
+                        && mode == android.media.AudioManager.MODE_NORMAL) {
+                    return new DaemonRunResult(0, "idle\n");
+                }
+            } catch (Exception unavailable) {
+                // Unsupported ROM or missing attribution. Let the scheduler probe locally.
+            }
+            return new DaemonRunResult(1, "unknown\n");
+        }
+        if ("deviceFacts".equals(command) && body.isEmpty()) {
+            return new DaemonRunResult(0, DeviceFactsUtil.json());
+        }
         if ("ping".equals(command)) {
             return new DaemonRunResult(0, "PONG\n");
         }
@@ -646,10 +723,16 @@ public class HiddenApiUtil {
             return processObserverTopDaemonCommand(cmdArgs);
         }
         if ("audioPlaybackWatch".equals(command)) {
-            return new DaemonRunResult(0, AudioPlaybackGuard.start(parseIntArg(cmdArgs, 1, 0), cmdArgs.length > 2 ? cmdArgs[2] : ""));
+            int user=parseIntArg(cmdArgs,1,-1);
+            if(user<0) return new DaemonRunResult(2,"ERROR invalid user\n");
+            String state=AudioPlaybackGuard.start(user, cmdArgs.length > 2 ? cmdArgs[2] : "");
+            return new DaemonRunResult(state.contains(" unknown") ? 1 : 0, state);
         }
         if ("audioPlaybackState".equals(command)) {
-            return new DaemonRunResult(0, AudioPlaybackGuard.status(parseIntArg(cmdArgs, 1, 0), cmdArgs.length > 2 ? cmdArgs[2] : ""));
+            int user=parseIntArg(cmdArgs,1,-1);
+            if(user<0) return new DaemonRunResult(2,"ERROR invalid user\n");
+            String state=AudioPlaybackGuard.status(user, cmdArgs.length > 2 ? cmdArgs[2] : "");
+            return new DaemonRunResult(state.contains(" unknown") ? 1 : 0, state);
         }
         if ("processObserverForeground".equals(command)) {
             return processObserverForegroundDaemonCommand(cmdArgs);
@@ -710,17 +793,11 @@ public class HiddenApiUtil {
         if ("appKillGuard".equals(command)) {
             return appKillGuardDaemonCommand(cmdArgs);
         }
-        if ("appWakeBlockStart".equals(command)) {
-            return appWakeBlockStartDaemonCommand(cmdArgs);
-        }
         if ("appWakeBlockStop".equals(command)) {
             return appWakeBlockStopDaemonCommand(cmdArgs);
         }
         if ("appWakeBlockStatus".equals(command)) {
             return new DaemonRunResult(0, AppWakeBlockUtil.status());
-        }
-        if ("appWakeBlockHold".equals(command)) {
-            return appWakeBlockHoldDaemonCommand(cmdArgs);
         }
         if ("appWakeBlockRestoreObserverToken".equals(command)) {
             return appWakeBlockRestoreObserverTokenDaemonCommand(cmdArgs);
@@ -792,6 +869,10 @@ public class HiddenApiUtil {
             return hiddenApiRuntimeProbeDaemonCommand(cmdArgs);
         }
 
+        return captureCommand(command, cmdArgs);
+    }
+
+    private static DaemonRunResult captureCommand(String command, String[] cmdArgs) {
         PrintStream oldOut = null;
         ByteArrayOutputStream baos = new ByteArrayOutputStream();
         int rc = 1;
@@ -855,14 +936,17 @@ public class HiddenApiUtil {
             PackageManager pm = PackageManagerUtil.getPackageManager(ctx).packageManager();
             PackageManagerHidden pmHidden = Refine.unsafeCast(pm);
             int userId = Integer.parseInt(args[1]);
-            for (String packageName : collectPackageNames(args, 2)) {
+            List<String> requested = collectPackageNames(args, 2);
+            boolean failed = requested.isEmpty();
+            for (String packageName : requested) {
                 try {
                     DaemonOutput.current().println(getPackageUidCached(pmHidden, packageName, userId));
                 } catch (Exception e) {
+                    failed = true;
                     DaemonOutput.current().println("PACKAGE_UID_FAILED_SKIP package=" + sanitizeDiagValue(packageName) + " reason=" + failureReason(e));
                 }
             }
-            return 0;
+            return failed ? 1 : 0;
         } catch (Exception e) {
             e.printStackTrace(System.err);
             return 1;
@@ -875,14 +959,17 @@ public class HiddenApiUtil {
             PackageManager pm = PackageManagerUtil.getPackageManager(ctx).packageManager();
             PackageManagerHidden pmHidden = Refine.unsafeCast(pm);
             int userId = Integer.parseInt(args[1]);
-            for (String packageName : collectPackageNames(args, 2)) {
+            List<String> requested = collectPackageNames(args, 2);
+            boolean failed = requested.isEmpty();
+            for (String packageName : requested) {
                 try {
                     DaemonOutput.current().println(getPackageLabelCached(pm, pmHidden, packageName, userId));
                 } catch (Exception e) {
+                    failed = true;
                     DaemonOutput.current().println("PACKAGE_LABEL_FAILED_SKIP package=" + sanitizeDiagValue(packageName) + " reason=" + failureReason(e));
                 }
             }
-            System.exit(0);
+            System.exit(failed ? 1 : 0);
         } catch (Exception e) {
             e.printStackTrace(System.err);
             System.exit(1);
@@ -953,7 +1040,7 @@ public class HiddenApiUtil {
             } else if ("verifyPkgGone".equals(args[0])) {
                 boolean conditional=args.length==4 && "if-gone".equals(args[3]);
                 if (args.length != 3 && !conditional) throw new IllegalArgumentException("verifyPkgGone USER PACKAGE [if-gone]");
-                int user=Integer.parseInt(args[1]);
+                int user=requiredUser(args);
                 if (conditional) {
                     boolean gone=NativeFileClient.run("pkg-gone-if-gone",Integer.toString(user),args[2]);
                     DaemonOutput.current().println(gone ? "PKG_GONE_COMPLETE" : "PKG_GONE_GUARD_REQUIRED");
@@ -1023,20 +1110,24 @@ public class HiddenApiUtil {
         }
     }
 
+    static String archiveIdentity(String file) throws Exception {
+        if (file.isEmpty()) throw new IllegalArgumentException("APK_FILE is required");
+        Context ctx = HiddenApiHelper.getContext();
+        PackageManager pm = PackageManagerUtil.getPackageManager(ctx).packageManager();
+        PackageInfo packageInfo = pm.getPackageArchiveInfo(file, 0);
+        if (packageInfo != null && packageInfo.applicationInfo != null) {
+            packageInfo.applicationInfo.sourceDir = file;
+            packageInfo.applicationInfo.publicSourceDir = file;
+            return removeSpaces(packageInfo.applicationInfo.loadLabel(pm).toString()) + " " + packageInfo.packageName;
+        } else {
+            throw new PackageManager.NameNotFoundException("unable to parse APK package info");
+        }
+    }
+
     private static void getPackageArchiveInfo(String[] args) {
         String file = args != null && args.length > 1 ? args[1] : "";
         try {
-            if (file.isEmpty()) throw new IllegalArgumentException("APK_FILE is required");
-            Context ctx = HiddenApiHelper.getContext();
-            PackageManager pm = PackageManagerUtil.getPackageManager(ctx).packageManager();
-            PackageInfo packageInfo = pm.getPackageArchiveInfo(file, 0);
-            if (packageInfo != null && packageInfo.applicationInfo != null) {
-                packageInfo.applicationInfo.sourceDir = file;
-                packageInfo.applicationInfo.publicSourceDir = file;
-                DaemonOutput.current().println(removeSpaces(packageInfo.applicationInfo.loadLabel(pm).toString()) + " " + packageInfo.packageName);
-            } else {
-                throw new PackageManager.NameNotFoundException("unable to parse APK package info");
-            }
+            DaemonOutput.current().println(archiveIdentity(file));
             System.exit(0);
         } catch (Exception e) {
             System.err.println("PACKAGE_ARCHIVE_INFO_FAILED path=" + sanitizeMachineValue(file)
@@ -1130,11 +1221,11 @@ public class HiddenApiUtil {
             DaemonOutput.current().println(packageName + " INSTALL_SESSION_COMMIT committed " + sessionId);
             human(packageName, "已由 Play UID 提交安裝 session，等待系統完成安裝");
 
-            long waitStart = System.currentTimeMillis();
+            long waitStart = android.os.SystemClock.elapsedRealtime();
             long deadline = waitStart + 60000L;
             boolean found = false;
             long sessionGoneAt = 0L;
-            while (System.currentTimeMillis() < deadline) {
+            while (android.os.SystemClock.elapsedRealtime() < deadline) {
                 try {
                     if (packageInstaller.getSessionInfo(sessionId) == null) {
                         if (sessionGoneAt == 0L) sessionGoneAt = android.os.SystemClock.elapsedRealtime();
@@ -1154,12 +1245,14 @@ public class HiddenApiUtil {
                                 + getLongVersionCodeCompat(info));
                         human(packageName, "安裝完成: 已找到套件，versionCode=" + getLongVersionCodeCompat(info));
                         try {
-                            AppOpsManagerHidden appOpsManager = (AppOpsManagerHidden) installerCtx.getSystemService(Context.APP_OPS_SERVICE);
-                            Set<String> idleWhitelist = getDeviceIdleWhitelist();
-                            GooglePackageSnapshot playStoreSnapshot = getGooglePackageSnapshot(realPm, pmHidden, appOpsManager, idleWhitelist, userId, "com.android.vending");
-                            GooglePackageSnapshot playServicesSnapshot = getGooglePackageSnapshot(realPm, pmHidden, appOpsManager, idleWhitelist, userId, "com.google.android.gms");
-                            printInstallSourceDiagnostics(realPm, pmHidden, userId, packageName, playStoreSnapshot, playServicesSnapshot);
-                        } catch (Throwable diagError) {
+                            synchronized (HiddenApiUtil.class) {
+                        AppOpsManagerHidden appOpsManager = (AppOpsManagerHidden) installerCtx.getSystemService(Context.APP_OPS_SERVICE);
+                                Set<String> idleWhitelist = getDeviceIdleWhitelist();
+                                GooglePackageSnapshot playStoreSnapshot = getGooglePackageSnapshot(realPm, pmHidden, appOpsManager, idleWhitelist, userId, "com.android.vending");
+                                GooglePackageSnapshot playServicesSnapshot = getGooglePackageSnapshot(realPm, pmHidden, appOpsManager, idleWhitelist, userId, "com.google.android.gms");
+                                printInstallSourceDiagnostics(realPm, pmHidden, userId, packageName, playStoreSnapshot, playServicesSnapshot);
+                                }
+                } catch (Throwable diagError) {
                             debugThrowable("installSessionCommit post-verify getInstallSourceInfo " + packageName, diagError);
                             DaemonOutput.current().println(packageName + " INSTALL_SESSION sourceVerifyFailed "
                                     + diagError.getClass().getName() + " " + sanitizeDiagValue(diagError.getMessage()));
@@ -1169,7 +1262,7 @@ public class HiddenApiUtil {
                 } catch (Throwable ignored) {
                 }
                 try {
-                    long elapsed = System.currentTimeMillis() - waitStart;
+                    long elapsed = android.os.SystemClock.elapsedRealtime() - waitStart;
                     Thread.sleep(elapsed < 5000L ? 200L : 500L);
                 } catch (InterruptedException ignored) {
                     break;
@@ -1694,25 +1787,28 @@ public class HiddenApiUtil {
 
     private static int getInstallSourceInfoCommand(String[] args) {
         try {
-            Context ctx = HiddenApiHelper.getContext();
-            PackageManager realPm = PackageManagerUtil.getPackageManager(ctx).packageManager();
+            int userId = requiredUser(args);
+            Context ctx = createPackageContextForUser(HiddenApiHelper.getContext(), "android", userId);
+            PackageManager realPm = ctx.getPackageManager();
             PackageManagerHidden pmHidden = Refine.unsafeCast(realPm);
             AppOpsManagerHidden appOpsManager = (AppOpsManagerHidden) ctx.getSystemService(Context.APP_OPS_SERVICE);
-            int userId = Integer.parseInt(args[1]);
             Set<String> idleWhitelist = getDeviceIdleWhitelist();
             // Play Store / Play services 的快照與當前 target package 無關, 對整批只需算一次,
             // 提到迴圈外避免每個 app 重複 getPackageInfoAsUser + getOpMode + getApplicationEnabledSetting。
             GooglePackageSnapshot playStoreSnapshot = getGooglePackageSnapshot(realPm, pmHidden, appOpsManager, idleWhitelist, userId, "com.android.vending");
             GooglePackageSnapshot playServicesSnapshot = getGooglePackageSnapshot(realPm, pmHidden, appOpsManager, idleWhitelist, userId, "com.google.android.gms");
-            for (String packageName : collectPackageNames(args, 2)) {
+            List<String> requested = collectPackageNames(args, 2);
+            boolean failed = requested.isEmpty();
+            for (String packageName : requested) {
                 try {
                     printInstallSourceDiagnostics(realPm, pmHidden, userId, packageName, playStoreSnapshot, playServicesSnapshot);
                 } catch (Exception e) {
+                    failed = true;
                     DaemonOutput.current().println("INSTALL_SOURCE_FAILED_SKIP package=" + sanitizeDiagValue(packageName) + " reason=" + failureReason(e));
                     human(packageName, "讀取安裝來源失敗: " + humanizeException(e));
                 }
             }
-            return 0;
+            return failed ? 1 : 0;
         } catch (Exception e) {
             e.printStackTrace(System.err);
             return 1;
@@ -1972,7 +2068,7 @@ public class HiddenApiUtil {
 
     private static void appInventoryPkgUid(String[] args) {
         try {
-            DaemonOutput.current().print(AppInventoryUtil.pkgUidSingle(parseIntArg(args, 1, 0), argAt(args, 2), hasRefreshArg(args)));
+            DaemonOutput.current().print(AppInventoryUtil.pkgUidSingle(requiredUser(args), argAt(args, 2), hasRefreshArg(args)));
             System.exit(0);
         } catch (Throwable t) {
             t.printStackTrace(System.err);
@@ -1982,7 +2078,7 @@ public class HiddenApiUtil {
 
     private static DaemonRunResult appInventoryPkgUidDaemonCommand(String[] args) {
         try {
-            return new DaemonRunResult(0, AppInventoryUtil.pkgUidSingle(parseIntArg(args, 1, 0), argAt(args, 2), hasRefreshArg(args)));
+            return new DaemonRunResult(0, AppInventoryUtil.pkgUidSingle(requiredUser(args), argAt(args, 2), hasRefreshArg(args)));
         } catch (Throwable t) {
             t.printStackTrace(System.err);
             return new DaemonRunResult(1, "APP_INVENTORY_PKG_UID_FAILED exception=" + sanitizeDiagValue(t.getClass().getName())
@@ -1992,45 +2088,43 @@ public class HiddenApiUtil {
 
 
     private static void hiddenApiRuntimeProbe(String[] args) {
-        int userId = parseIntArg(args, 1, 0);
+        int userId = requiredUser(args);
         String pkg = args != null && args.length > 2 ? argAt(args, 2) : "";
         DaemonOutput.current().print(HiddenApiRuntimeProbe.run(userId, pkg));
         System.exit(0);
     }
 
     private static DaemonRunResult hiddenApiRuntimeProbeDaemonCommand(String[] args) {
-        int userId = parseIntArg(args, 1, 0);
+        int userId = requiredUser(args);
         String pkg = args != null && args.length > 2 ? argAt(args, 2) : "";
         return new DaemonRunResult(0, HiddenApiRuntimeProbe.run(userId, pkg));
     }
 
     private static void appKillGuard(String[] args) {
-        int userId = parseIntArg(args, 1, 0);
+        int userId = requiredUser(args);
         String pkg = argAt(args, 2);
         String action = args != null && args.length > 3 ? argAt(args, 3) : "guard-stop";
-        DaemonOutput.current().print(ProcessObserverUtil.killGuardOnce(userId, pkg, action));
-        System.exit(0);
+        String result = ProcessObserverUtil.killGuardOnce(userId, pkg, action);
+        DaemonOutput.current().print(result);
+        System.exit(killGuardStatus(result));
     }
 
     private static DaemonRunResult appKillGuardDaemonCommand(String[] args) {
-        int userId = parseIntArg(args, 1, 0);
+        int userId = requiredUser(args);
         String pkg = argAt(args, 2);
         String action = args != null && args.length > 3 ? argAt(args, 3) : "guard-stop";
-        return new DaemonRunResult(0, ProcessObserverUtil.killGuardOnce(userId, pkg, action));
+        String result = ProcessObserverUtil.killGuardOnce(userId, pkg, action);
+        return new DaemonRunResult(killGuardStatus(result), result);
     }
 
-    private static void appWakeBlockStart(String[] args) {
-        int userId = parseIntArg(args, 1, 0);
-        String pkg = argAt(args, 2);
-        String mode = args != null && args.length > 3 ? argAt(args, 3) : "normal";
-        String logPath = args != null && args.length > 4 ? argAt(args, 4) : "-";
-        DaemonOutput.current().print(AppWakeBlockUtil.start(userId, pkg, mode, logPath));
-        System.exit(0);
+    private static int killGuardStatus(String result) {
+        return result.contains(" FINAL result=ok ") || result.contains(" FINAL result=skipped finalStage=no_alive_pid ") ? 0 : 1;
     }
 
     private static void appWakeBlockStop(String[] args) {
         int token = parseIntArg(args, 1, -1);
-        int expectedUser = args != null && args.length > 2 ? parseIntArg(args, 2, -1) : -1;
+        int expectedUser = expectedUserId(args);
+        if (args != null && args.length > 2 && expectedUser < 0) throw new IllegalArgumentException("invalid user");
         String expectedPkg = args != null && args.length > 3 ? argAt(args, 3) : "";
         String result = AppWakeBlockUtil.stop(token, expectedUser, expectedPkg);
         DaemonOutput.current().print(result);
@@ -2042,26 +2136,17 @@ public class HiddenApiUtil {
         System.exit(0);
     }
 
-    private static void appWakeBlockHold(String[] args) {
-        int userId = parseIntArg(args, 1, 0);
-        String pkg = argAt(args, 2);
-        long durationMs = parseLongArg(args, 3, 60000L);
-        String mode = args != null && args.length > 4 ? argAt(args, 4) : "normal";
-        String logPath = args != null && args.length > 5 ? argAt(args, 5) : "-";
-        DaemonOutput.current().print(AppWakeBlockUtil.hold(userId, pkg, durationMs, mode, logPath));
-        System.exit(0);
-    }
-
     private static void appWakeBlockRestoreObserverToken(String[] args) {
         int token = parseIntArg(args, 1, -1);
-        int expectedUser = args != null && args.length > 2 ? parseIntArg(args, 2, -1) : -1;
+        int expectedUser = expectedUserId(args);
+        if (args != null && args.length > 2 && expectedUser < 0) throw new IllegalArgumentException("invalid user");
         String expectedPkg = args != null && args.length > 3 ? argAt(args, 3) : "";
         DaemonOutput.current().print(AppWakeBlockUtil.restorePersistedObserverToken(token, "cli-observer-token-" + token, expectedUser, expectedPkg));
         System.exit(0);
     }
 
     private static void appWakeBlockRestorePackage(String[] args) {
-        int userId = parseIntArg(args, 1, 0);
+        int userId = requiredUser(args);
         String pkg = argAt(args, 2);
         String out = AppWakeBlockUtil.restorePersistedPackage(userId, pkg, "cli-package");
         DaemonOutput.current().print(out);
@@ -2083,40 +2168,26 @@ public class HiddenApiUtil {
         System.exit(OperationResult.exitCode(out, "wake-cleanup"));
     }
 
-    private static DaemonRunResult appWakeBlockStartDaemonCommand(String[] args) {
-        int userId = parseIntArg(args, 1, 0);
-        String pkg = argAt(args, 2);
-        String mode = args != null && args.length > 3 ? argAt(args, 3) : "normal";
-        String logPath = args != null && args.length > 4 ? argAt(args, 4) : "-";
-        return new DaemonRunResult(0, AppWakeBlockUtil.start(userId, pkg, mode, logPath));
-    }
-
     private static DaemonRunResult appWakeBlockStopDaemonCommand(String[] args) {
         int token = parseIntArg(args, 1, -1);
-        int expectedUser = args != null && args.length > 2 ? parseIntArg(args, 2, -1) : -1;
+        int expectedUser = expectedUserId(args);
+        if (args != null && args.length > 2 && expectedUser < 0) throw new IllegalArgumentException("invalid user");
         String expectedPkg = args != null && args.length > 3 ? argAt(args, 3) : "";
         String result = AppWakeBlockUtil.stop(token, expectedUser, expectedPkg);
         return new DaemonRunResult(OperationResult.exitCode(result, "wake-stop"), result);
     }
 
-    private static DaemonRunResult appWakeBlockHoldDaemonCommand(String[] args) {
-        int userId = parseIntArg(args, 1, 0);
-        String pkg = argAt(args, 2);
-        long durationMs = parseLongArg(args, 3, 60000L);
-        String mode = args != null && args.length > 4 ? argAt(args, 4) : "normal";
-        String logPath = args != null && args.length > 5 ? argAt(args, 5) : "-";
-        return new DaemonRunResult(0, AppWakeBlockUtil.hold(userId, pkg, durationMs, mode, logPath));
-    }
-
     private static DaemonRunResult appWakeBlockRestoreObserverTokenDaemonCommand(String[] args) {
         int token = parseIntArg(args, 1, -1);
-        int expectedUser = args != null && args.length > 2 ? parseIntArg(args, 2, -1) : -1;
+        int expectedUser = expectedUserId(args);
+        if (args != null && args.length > 2 && expectedUser < 0) throw new IllegalArgumentException("invalid user");
         String expectedPkg = args != null && args.length > 3 ? argAt(args, 3) : "";
-        return new DaemonRunResult(0, AppWakeBlockUtil.restorePersistedObserverToken(token, "daemon-observer-token-" + token, expectedUser, expectedPkg));
+        String output = AppWakeBlockUtil.restorePersistedObserverToken(token, "daemon-observer-token-" + token, expectedUser, expectedPkg);
+        return new DaemonRunResult(OperationResult.exitCode(output, "wake-restore-observer"), output);
     }
 
     private static DaemonRunResult appWakeBlockRestorePackageDaemonCommand(String[] args) {
-        int userId = parseIntArg(args, 1, 0);
+        int userId = requiredUser(args);
         String pkg = argAt(args, 2);
         String out = AppWakeBlockUtil.restorePersistedPackage(userId, pkg, "daemon-package");
         return new DaemonRunResult(OperationResult.exitCode(out, "wake-restore-package"), out);
@@ -2136,7 +2207,7 @@ public class HiddenApiUtil {
     }
 
     private static void uidNetBlockStart(String[] args) {
-        int userId = parseIntArg(args, 1, 0);
+        int userId = requiredUser(args);
         String pkg = argAt(args, 2);
         String mode = args != null && args.length > 3 ? argAt(args, 3) : "netpolicy";
         String logPath = args != null && args.length > 4 ? argAt(args, 4) : "-";
@@ -2147,7 +2218,8 @@ public class HiddenApiUtil {
 
     private static void uidNetBlockStop(String[] args) {
         int token = parseIntArg(args, 1, -1);
-        int expectedUser = args != null && args.length > 2 ? parseIntArg(args, 2, -1) : -1;
+        int expectedUser = expectedUserId(args);
+        if (args != null && args.length > 2 && expectedUser < 0) throw new IllegalArgumentException("invalid user");
         String expectedPkg = args != null && args.length > 3 ? argAt(args, 3) : "";
         String out = UidNetworkBlockUtil.stop(token, expectedUser, expectedPkg);
         DaemonOutput.current().print(out);
@@ -2160,7 +2232,7 @@ public class HiddenApiUtil {
     }
 
     private static void uidNetBlockRestorePackage(String[] args) {
-        int userId = parseIntArg(args, 1, 0);
+        int userId = requiredUser(args);
         String pkg = argAt(args, 2);
         String out = UidNetworkBlockUtil.restorePersistedPackage(userId, pkg, "cli-package");
         DaemonOutput.current().print(out);
@@ -2183,14 +2255,14 @@ public class HiddenApiUtil {
     }
 
     private static void uidNetBlockProbe(String[] args) {
-        int userId = parseIntArg(args, 1, 0);
+        int userId = requiredUser(args);
         String pkg = argAt(args, 2);
         DaemonOutput.current().print(UidNetworkBlockUtil.probe(userId, pkg));
         System.exit(0);
     }
 
     private static DaemonRunResult uidNetBlockStartDaemonCommand(String[] args) {
-        int userId = parseIntArg(args, 1, 0);
+        int userId = requiredUser(args);
         String pkg = argAt(args, 2);
         String mode = args != null && args.length > 3 ? argAt(args, 3) : "netpolicy";
         String logPath = args != null && args.length > 4 ? argAt(args, 4) : "-";
@@ -2200,14 +2272,15 @@ public class HiddenApiUtil {
 
     private static DaemonRunResult uidNetBlockStopDaemonCommand(String[] args) {
         int token = parseIntArg(args, 1, -1);
-        int expectedUser = args != null && args.length > 2 ? parseIntArg(args, 2, -1) : -1;
+        int expectedUser = expectedUserId(args);
+        if (args != null && args.length > 2 && expectedUser < 0) throw new IllegalArgumentException("invalid user");
         String expectedPkg = args != null && args.length > 3 ? argAt(args, 3) : "";
         String out = UidNetworkBlockUtil.stop(token, expectedUser, expectedPkg);
         return new DaemonRunResult(OperationResult.exitCode(out, "uidnet-stop"), out);
     }
 
     private static DaemonRunResult uidNetBlockRestorePackageDaemonCommand(String[] args) {
-        int userId = parseIntArg(args, 1, 0);
+        int userId = requiredUser(args);
         String pkg = argAt(args, 2);
         String out = UidNetworkBlockUtil.restorePersistedPackage(userId, pkg, "daemon-package");
         return new DaemonRunResult(OperationResult.exitCode(out, "uidnet-stop"), out);
@@ -2227,24 +2300,24 @@ public class HiddenApiUtil {
     }
 
     private static DaemonRunResult uidNetBlockProbeDaemonCommand(String[] args) {
-        int userId = parseIntArg(args, 1, 0);
+        int userId = requiredUser(args);
         String pkg = argAt(args, 2);
         return new DaemonRunResult(0, UidNetworkBlockUtil.probe(userId, pkg));
     }
 
     private static void cgroupFreezeStart(String[] args) {
-        int userId = parseIntArg(args, 1, 0);
+        int userId = requiredUser(args);
         String pkg = argAt(args, 2);
         int pid = parseIntArg(args, 3, -1);
         int timeoutMs = parseIntArg(args, 4, 1500);
         String owner = args != null && args.length > 5 ? argAt(args, 5) : "manual";
-        String out = CgroupFreezeUtil.start(userId, pkg, pid, timeoutMs, owner, "protect-writes".equals(argAt(args, 6)));
+        String out = CgroupFreezeUtil.start(userId, pkg, pid, timeoutMs, owner, "protect-writes".equals(argAt(args, 6)), "respawn-guard".equals(argAt(args, 6)));
         DaemonOutput.current().print(out);
         System.exit(OperationResult.exitCode(out, "cgroup-start"));
     }
 
     private static void cgroupFreezeRefreshPrimary(String[] args) {
-        int userId = parseIntArg(args, 1, 0);
+        int userId = requiredUser(args);
         String pkg = argAt(args, 2);
         String reason = args != null && args.length > 3 ? argAt(args, 3) : "cli-refresh";
         int timeoutMs = parseIntArg(args, 4, 1000);
@@ -2255,7 +2328,8 @@ public class HiddenApiUtil {
 
     private static void cgroupFreezeStop(String[] args) {
         int token = parseIntArg(args, 1, -1);
-        int expectedUser = args != null && args.length > 2 ? parseIntArg(args, 2, -1) : -1;
+        int expectedUser = expectedUserId(args);
+        if (args != null && args.length > 2 && expectedUser < 0) throw new IllegalArgumentException("invalid user");
         String expectedPkg = args != null && args.length > 3 ? argAt(args, 3) : "";
         String out = CgroupFreezeUtil.stop(token, expectedUser, expectedPkg);
         DaemonOutput.current().print(out);
@@ -2275,7 +2349,7 @@ public class HiddenApiUtil {
     }
 
     private static void cgroupFreezeRestorePackage(String[] args) {
-        int userId = parseIntArg(args, 1, 0);
+        int userId = requiredUser(args);
         String pkg = argAt(args, 2);
         String out = CgroupFreezeUtil.restorePersistedPackage(userId, pkg, "cli-package");
         DaemonOutput.current().print(out);
@@ -2298,17 +2372,17 @@ public class HiddenApiUtil {
     }
 
     private static DaemonRunResult cgroupFreezeStartDaemonCommand(String[] args) {
-        int userId = parseIntArg(args, 1, 0);
+        int userId = requiredUser(args);
         String pkg = argAt(args, 2);
         int pid = parseIntArg(args, 3, -1);
         int timeoutMs = parseIntArg(args, 4, 1500);
         String owner = args != null && args.length > 5 ? argAt(args, 5) : "daemon";
-        String out = CgroupFreezeUtil.start(userId, pkg, pid, timeoutMs, owner, "protect-writes".equals(argAt(args, 6)));
+        String out = CgroupFreezeUtil.start(userId, pkg, pid, timeoutMs, owner, "protect-writes".equals(argAt(args, 6)), "respawn-guard".equals(argAt(args, 6)));
         return new DaemonRunResult(OperationResult.exitCode(out, "cgroup-start"), out);
     }
 
     private static DaemonRunResult cgroupFreezeRefreshPrimaryDaemonCommand(String[] args) {
-        int userId = parseIntArg(args, 1, 0);
+        int userId = requiredUser(args);
         String pkg = argAt(args, 2);
         String reason = args != null && args.length > 3 ? argAt(args, 3) : "daemon-refresh";
         int timeoutMs = parseIntArg(args, 4, 1000);
@@ -2318,14 +2392,15 @@ public class HiddenApiUtil {
 
     private static DaemonRunResult cgroupFreezeStopDaemonCommand(String[] args) {
         int token = parseIntArg(args, 1, -1);
-        int expectedUser = args != null && args.length > 2 ? parseIntArg(args, 2, -1) : -1;
+        int expectedUser = expectedUserId(args);
+        if (args != null && args.length > 2 && expectedUser < 0) throw new IllegalArgumentException("invalid user");
         String expectedPkg = args != null && args.length > 3 ? argAt(args, 3) : "";
         String out = CgroupFreezeUtil.stop(token, expectedUser, expectedPkg);
         return new DaemonRunResult(OperationResult.exitCode(out, "cgroup-stop"), out);
     }
 
     private static DaemonRunResult cgroupFreezeRestorePackageDaemonCommand(String[] args) {
-        int userId = parseIntArg(args, 1, 0);
+        int userId = requiredUser(args);
         String pkg = argAt(args, 2);
         String out = CgroupFreezeUtil.restorePersistedPackage(userId, pkg, "daemon-package");
         return new DaemonRunResult(OperationResult.exitCode(out, "cgroup-restore-package"), out);
@@ -2345,7 +2420,7 @@ public class HiddenApiUtil {
     }
 
     private static void processObserverStart(String[] args) {
-        int userId = parseIntArg(args, 1, 0);
+        int userId = requiredUser(args);
         String pkg = argAt(args, 2);
         String action = args != null && args.length > 3 ? argAt(args, 3) : "monitor";
         String logPath = args != null && args.length > 4 ? argAt(args, 4) : "-";
@@ -2356,15 +2431,17 @@ public class HiddenApiUtil {
 
     private static void processObserverStop(String[] args) {
         int token = parseIntArg(args, 1, -1);
-        int expectedUser = args != null && args.length > 2 ? parseIntArg(args, 2, -1) : -1;
+        int expectedUser = expectedUserId(args);
+        if (args != null && args.length > 2 && expectedUser < 0) throw new IllegalArgumentException("invalid user");
         String expectedPkg = args != null && args.length > 3 ? argAt(args, 3) : "";
-        DaemonOutput.current().print(ProcessObserverUtil.stopAsync(token, expectedUser, expectedPkg));
-        System.exit(0);
+        String output = ProcessObserverUtil.stopAsync(token, expectedUser, expectedPkg);
+        DaemonOutput.current().print(output);
+        System.exit(observerStopCode(output));
     }
 
 
     private static void processObserverBatchStart(String[] args) {
-        int userId = parseIntArg(args, 1, 0);
+        int userId = requiredUser(args);
         String specPath = argAt(args, 2);
         String out = ProcessObserverUtil.startBatchAsync(userId, specPath);
         DaemonOutput.current().print(out);
@@ -2373,7 +2450,8 @@ public class HiddenApiUtil {
 
     private static void processObserverBatchStop(String[] args) {
         String statePath = argAt(args, 1);
-        int expectedUser = args != null && args.length > 2 ? parseIntArg(args, 2, -1) : -1;
+        int expectedUser = expectedUserId(args);
+        if (args != null && args.length > 2 && expectedUser < 0) throw new IllegalArgumentException("invalid user");
         String summaryPath = args != null && args.length > 3 ? argAt(args, 3) : "";
         String out = ProcessObserverUtil.stopBatchAsync(statePath, expectedUser, summaryPath);
         DaemonOutput.current().print(out);
@@ -2391,7 +2469,7 @@ public class HiddenApiUtil {
 
 
     private static void processObserverRestoreSessionStart(String[] args) {
-        int userId = parseIntArg(args, 1, 0);
+        int userId = requiredUser(args);
         String compareMap = argAt(args, 2);
         String pkgsOut = argAt(args, 3);
         String policy = args != null && args.length > 4 ? argAt(args, 4) : "smart";
@@ -2410,36 +2488,36 @@ public class HiddenApiUtil {
     }
 
     private static void processObserverTop(String[] args) {
-        int userId = parseIntArg(args, 1, 0);
+        int userId = requiredUser(args);
         DaemonOutput.current().print(ProcessObserverUtil.topStatus(userId));
         System.exit(0);
     }
 
     private static void processObserverForeground(String[] args) {
-        int userId = parseIntArg(args, 1, 0);
+        int userId = requiredUser(args);
         DaemonOutput.current().print(ProcessObserverUtil.foregroundStatus(userId, args, 2));
         System.exit(0);
     }
     private static void packageLiveState(String[] args) {
-        int userId = parseIntArg(args, 1, 0);
+        int userId = requiredUser(args);
         DaemonOutput.current().print(ProcessObserverUtil.packageLiveState(userId, args, 2));
         System.exit(0);
     }
 
     private static void uidLiveState(String[] args) {
-        int userId = parseIntArg(args, 1, 0);
+        int userId = requiredUser(args);
         DaemonOutput.current().print(ProcessObserverUtil.uidLiveState(userId, args, 2));
         System.exit(0);
     }
 
     private static void packageInstallSnapshot(String[] args) {
-        int userId = parseIntArg(args, 1, 0);
+        int userId = requiredUser(args);
         DaemonOutput.current().print(ProcessObserverUtil.packageInstallSnapshot(userId, args, 2));
         System.exit(0);
     }
 
     private static void packageRestrictionSnapshot(String[] args) {
-        int userId = parseIntArg(args, 1, 0);
+        int userId = requiredUser(args);
         DaemonOutput.current().print(ProcessObserverUtil.packageRestrictionSnapshot(userId, args, 2));
         System.exit(0);
     }
@@ -2450,60 +2528,63 @@ public class HiddenApiUtil {
     }
 
     private static void uidObserverWatch(String[] args) {
-        int userId = parseIntArg(args, 1, 0);
+        int userId = requiredUser(args);
         DaemonOutput.current().print(ProcessObserverUtil.uidObserverWatch(userId, args, 2));
         System.exit(0);
     }
 
     private static void forceStopPackageVerify(String[] args) {
-        int userId = parseIntArg(args, 1, 0);
-        DaemonOutput.current().print(ProcessObserverUtil.forceStopPackageVerify(userId, args, 2));
+        int userId = requiredUser(args);
+        String result = ProcessObserverUtil.forceStopPackageVerify(userId, args, 2);
+        DaemonOutput.current().print(result);
+        System.exit(result.startsWith("FORCE_STOP_VERIFY ok=true ") ? 0 : 1);
         System.exit(0);
     }
 
 
     private static DaemonRunResult processObserverTopDaemonCommand(String[] args) {
-        int userId = parseIntArg(args, 1, 0);
+        int userId = requiredUser(args);
         return new DaemonRunResult(0, ProcessObserverUtil.topStatus(userId));
     }
 
     private static DaemonRunResult processObserverForegroundDaemonCommand(String[] args) {
-        int userId = parseIntArg(args, 1, 0);
+        int userId = requiredUser(args);
         return new DaemonRunResult(0, ProcessObserverUtil.foregroundStatus(userId, args, 2));
     }
     private static DaemonRunResult packageLiveStateDaemonCommand(String[] args) {
-        int userId = parseIntArg(args, 1, 0);
+        int userId = requiredUser(args);
         return new DaemonRunResult(0, ProcessObserverUtil.packageLiveState(userId, args, 2));
     }
 
     private static DaemonRunResult uidLiveStateDaemonCommand(String[] args) {
-        int userId = parseIntArg(args, 1, 0);
+        int userId = requiredUser(args);
         return new DaemonRunResult(0, ProcessObserverUtil.uidLiveState(userId, args, 2));
     }
 
     private static DaemonRunResult packageInstallSnapshotDaemonCommand(String[] args) {
-        int userId = parseIntArg(args, 1, 0);
+        int userId = requiredUser(args);
         return new DaemonRunResult(0, ProcessObserverUtil.packageInstallSnapshot(userId, args, 2));
     }
 
     private static DaemonRunResult packageRestrictionSnapshotDaemonCommand(String[] args) {
-        int userId = parseIntArg(args, 1, 0);
+        int userId = requiredUser(args);
         return new DaemonRunResult(0, ProcessObserverUtil.packageRestrictionSnapshot(userId, args, 2));
     }
 
     private static DaemonRunResult uidObserverWatchDaemonCommand(String[] args) {
-        int userId = parseIntArg(args, 1, 0);
+        int userId = requiredUser(args);
         return new DaemonRunResult(0, ProcessObserverUtil.uidObserverWatch(userId, args, 2));
     }
 
     private static DaemonRunResult forceStopPackageVerifyDaemonCommand(String[] args) {
-        int userId = parseIntArg(args, 1, 0);
-        return new DaemonRunResult(0, ProcessObserverUtil.forceStopPackageVerify(userId, args, 2));
+        int userId = requiredUser(args);
+        String result = ProcessObserverUtil.forceStopPackageVerify(userId, args, 2);
+        return new DaemonRunResult(result.startsWith("FORCE_STOP_VERIFY ok=true ") ? 0 : 1, result);
     }
 
 
     private static DaemonRunResult processObserverStartDaemonCommand(String[] args) {
-        int userId = parseIntArg(args, 1, 0);
+        int userId = requiredUser(args);
         String pkg = argAt(args, 2);
         String action = args != null && args.length > 3 ? argAt(args, 3) : "monitor";
         String logPath = args != null && args.length > 4 ? argAt(args, 4) : "-";
@@ -2513,14 +2594,21 @@ public class HiddenApiUtil {
 
     private static DaemonRunResult processObserverStopDaemonCommand(String[] args) {
         int token = parseIntArg(args, 1, -1);
-        int expectedUser = args != null && args.length > 2 ? parseIntArg(args, 2, -1) : -1;
+        int expectedUser = expectedUserId(args);
+        if (args != null && args.length > 2 && expectedUser < 0) throw new IllegalArgumentException("invalid user");
         String expectedPkg = args != null && args.length > 3 ? argAt(args, 3) : "";
-        return new DaemonRunResult(0, ProcessObserverUtil.stopAsync(token, expectedUser, expectedPkg));
+        String output = ProcessObserverUtil.stopAsync(token, expectedUser, expectedPkg);
+        return new DaemonRunResult(observerStopCode(output), output);
+    }
+
+    private static int observerStopCode(String output) {
+        return OperationResult.exitCode(output, output.startsWith("PROCESS_OBSERVER_STOP_MISSING ")
+                ? "wake-restore-observer" : "observer-stop");
     }
 
 
     private static DaemonRunResult processObserverBatchStartDaemonCommand(String[] args) {
-        int userId = parseIntArg(args, 1, 0);
+        int userId = requiredUser(args);
         String specPath = argAt(args, 2);
         String out = ProcessObserverUtil.startBatchAsync(userId, specPath);
         return new DaemonRunResult(OperationResult.exitCode(out, "observer-batch-start"), out);
@@ -2528,7 +2616,8 @@ public class HiddenApiUtil {
 
     private static DaemonRunResult processObserverBatchStopDaemonCommand(String[] args) {
         String statePath = argAt(args, 1);
-        int expectedUser = args != null && args.length > 2 ? parseIntArg(args, 2, -1) : -1;
+        int expectedUser = expectedUserId(args);
+        if (args != null && args.length > 2 && expectedUser < 0) throw new IllegalArgumentException("invalid user");
         String summaryPath = args != null && args.length > 3 ? argAt(args, 3) : "";
         String out = ProcessObserverUtil.stopBatchAsync(statePath, expectedUser, summaryPath);
         int rc = OperationResult.exitCode(out, "observer-batch-stop");
@@ -2545,7 +2634,7 @@ public class HiddenApiUtil {
 
 
     private static DaemonRunResult processObserverRestoreSessionStartDaemonCommand(String[] args) {
-        int userId = parseIntArg(args, 1, 0);
+        int userId = requiredUser(args);
         String compareMap = argAt(args, 2);
         String pkgsOut = argAt(args, 3);
         String policy = args != null && args.length > 4 ? argAt(args, 4) : "smart";
@@ -2560,7 +2649,7 @@ public class HiddenApiUtil {
 
     private static void processObserverWatch(String[] args) {
         try {
-            int userId = parseIntArg(args, 1, 0);
+            int userId = requiredUser(args);
             String pkg = argAt(args, 2);
             long durationMs = parseLongArg(args, 3, 60000L);
             String action = args != null && args.length > 4 ? argAt(args, 4) : "monitor";
@@ -2575,7 +2664,7 @@ public class HiddenApiUtil {
 
     private static DaemonRunResult processObserverWatchDaemonCommand(String[] args) {
         try {
-            int userId = parseIntArg(args, 1, 0);
+            int userId = requiredUser(args);
             String pkg = argAt(args, 2);
             long durationMs = parseLongArg(args, 3, 60000L);
             String action = args != null && args.length > 4 ? argAt(args, 4) : "monitor";
@@ -2599,7 +2688,7 @@ public class HiddenApiUtil {
 
     private static void appInventoryPackageStatus(String[] args) {
         try {
-            DaemonOutput.current().print((java.util.Arrays.asList(args).contains("enabled") ? AppInventoryUtil.packageEnabledSingle(parseIntArg(args, 1, 0), argAt(args, 2)) : java.util.Arrays.asList(args).contains("fields") ? AppInventoryUtil.packageStatusFields(parseIntArg(args, 1, 0), argAt(args, 2), hasRefreshArg(args)) : AppInventoryUtil.packageStatusSingle(parseIntArg(args, 1, 0), argAt(args, 2), hasRefreshArg(args))));
+            DaemonOutput.current().print((java.util.Arrays.asList(args).contains("enabled") ? AppInventoryUtil.packageEnabledSingle(requiredUser(args), argAt(args, 2)) : java.util.Arrays.asList(args).contains("fields") ? AppInventoryUtil.packageStatusFields(requiredUser(args), argAt(args, 2), hasRefreshArg(args)) : AppInventoryUtil.packageStatusSingle(requiredUser(args), argAt(args, 2), hasRefreshArg(args))));
             System.exit(0);
         } catch (Throwable t) {
             t.printStackTrace(System.err);
@@ -2609,7 +2698,7 @@ public class HiddenApiUtil {
 
     private static DaemonRunResult appInventoryPackageStatusDaemonCommand(String[] args) {
         try {
-            return new DaemonRunResult(0, (java.util.Arrays.asList(args).contains("enabled") ? AppInventoryUtil.packageEnabledSingle(parseIntArg(args, 1, 0), argAt(args, 2)) : java.util.Arrays.asList(args).contains("fields") ? AppInventoryUtil.packageStatusFields(parseIntArg(args, 1, 0), argAt(args, 2), hasRefreshArg(args)) : AppInventoryUtil.packageStatusSingle(parseIntArg(args, 1, 0), argAt(args, 2), hasRefreshArg(args))));
+            return new DaemonRunResult(0, (java.util.Arrays.asList(args).contains("enabled") ? AppInventoryUtil.packageEnabledSingle(requiredUser(args), argAt(args, 2)) : java.util.Arrays.asList(args).contains("fields") ? AppInventoryUtil.packageStatusFields(requiredUser(args), argAt(args, 2), hasRefreshArg(args)) : AppInventoryUtil.packageStatusSingle(requiredUser(args), argAt(args, 2), hasRefreshArg(args))));
         } catch (Throwable t) {
             t.printStackTrace(System.err);
             return new DaemonRunResult(1, "APP_INVENTORY_PACKAGE_STATUS_FAILED exception=" + sanitizeDiagValue(t.getClass().getName())
@@ -2619,7 +2708,7 @@ public class HiddenApiUtil {
 
     private static void appInventoryPackageStatusBatch(String[] args) {
         try {
-            int userId = parseIntArg(args, 1, 0);
+            int userId = requiredUser(args);
             String[] pkgs = args == null || args.length <= 2 ? new String[0] : java.util.Arrays.copyOfRange(args, 2, args.length);
             DaemonOutput.current().print(AppInventoryUtil.packageStatusBatch(userId, pkgs, hasRefreshArg(args)));
             System.exit(0);
@@ -2631,7 +2720,7 @@ public class HiddenApiUtil {
 
     private static DaemonRunResult appInventoryPackageStatusBatchDaemonCommand(String[] args) {
         try {
-            int userId = parseIntArg(args, 1, 0);
+            int userId = requiredUser(args);
             String[] pkgs = args == null || args.length <= 2 ? new String[0] : java.util.Arrays.copyOfRange(args, 2, args.length);
             return new DaemonRunResult(0, AppInventoryUtil.packageStatusBatch(userId, pkgs, hasRefreshArg(args)));
         } catch (Throwable t) {
@@ -2643,7 +2732,7 @@ public class HiddenApiUtil {
 
     private static void appInventoryPackageFactsBatch(String[] args) {
         try {
-            int userId = parseIntArg(args, 1, 0);
+            int userId = requiredUser(args);
             String[] pkgs = args == null || args.length <= 2 ? new String[0] : java.util.Arrays.copyOfRange(args, 2, args.length);
             DaemonOutput.current().print(AppInventoryUtil.packageFactsBatch(userId, pkgs, hasRefreshArg(args)));
             System.exit(0);
@@ -2655,7 +2744,7 @@ public class HiddenApiUtil {
 
     private static DaemonRunResult appInventoryPackageFactsBatchDaemonCommand(String[] args) {
         try {
-            int userId = parseIntArg(args, 1, 0);
+            int userId = requiredUser(args);
             String[] pkgs = args == null || args.length <= 2 ? new String[0] : java.util.Arrays.copyOfRange(args, 2, args.length);
             return new DaemonRunResult(0, AppInventoryUtil.packageFactsBatch(userId, pkgs, hasRefreshArg(args)));
         } catch (Throwable t) {
@@ -2668,7 +2757,7 @@ public class HiddenApiUtil {
 
     private static void preRestorePackageStateBatch(String[] args) {
         try {
-            int userId = parseIntArg(args, 1, 0);
+            int userId = requiredUser(args);
             String[] pkgs = packageArgsWithoutRefresh(args, 2);
             DaemonOutput.current().print(AppInventoryUtil.preRestorePackageStateBatch(userId, pkgs, hasRefreshArg(args)));
             System.exit(0);
@@ -2680,7 +2769,7 @@ public class HiddenApiUtil {
 
     private static DaemonRunResult preRestorePackageStateBatchDaemonCommand(String[] args) {
         try {
-            int userId = parseIntArg(args, 1, 0);
+            int userId = requiredUser(args);
             String[] pkgs = packageArgsWithoutRefresh(args, 2);
             return new DaemonRunResult(0, AppInventoryUtil.preRestorePackageStateBatch(userId, pkgs, hasRefreshArg(args)));
         } catch (Throwable t) {
@@ -2692,7 +2781,7 @@ public class HiddenApiUtil {
 
     private static void installerContextFacts(String[] args) {
         try {
-            int userId = parseIntArg(args, 1, 0);
+            int userId = requiredUser(args);
             if (args == null || args.length < 4) throw new IllegalArgumentException("installerContextFacts USER_ID TARGET_PACKAGE INSTALLER_PACKAGE [refresh]");
             DaemonOutput.current().print(AppInventoryUtil.installerContextFacts(userId, args[2], args[3], hasRefreshArg(args)));
             System.exit(0);
@@ -2705,7 +2794,7 @@ public class HiddenApiUtil {
 
     private static DaemonRunResult installerContextFactsDaemonCommand(String[] args) {
         try {
-            return new DaemonRunResult(0, AppInventoryUtil.installerContextFacts(parseIntArg(args, 1, 0), argAt(args, 2), argAt(args, 3), hasRefreshArg(args)));
+            return new DaemonRunResult(0, AppInventoryUtil.installerContextFacts(requiredUser(args), argAt(args, 2), argAt(args, 3), hasRefreshArg(args)));
         } catch (Throwable t) {
             return new DaemonRunResult(1, "INSTALLER_CONTEXT_FACTS_FAILED\t" + sanitizeMachineValue(t.getClass().getName()) + "\n");
         }
@@ -2721,7 +2810,7 @@ public class HiddenApiUtil {
     private static DaemonRunResult restoreInstallFactsDaemonCommand(String[] args) {
         try {
             if (args == null || args.length < 5) throw new IllegalArgumentException("restoreInstallFacts USER_ID PACKAGE APK_KIND BACKUP_INSTALLER [POLICY] [refresh]");
-            return new DaemonRunResult(0, AppInventoryUtil.restoreInstallFacts(parseIntArg(args, 1, 0), argAt(args, 2), argAt(args, 3), argAt(args, 4), argAt(args, 5), hasRefreshArg(args)));
+            return new DaemonRunResult(0, AppInventoryUtil.restoreInstallFacts(requiredUser(args), argAt(args, 2), argAt(args, 3), argAt(args, 4), argAt(args, 5), hasRefreshArg(args)));
         } catch (Throwable t) {
             return new DaemonRunResult(1, "RESTORE_INSTALL_FACTS_FAILED\t" + sanitizeMachineValue(t.getClass().getName()) + "\n");
         }
@@ -2729,7 +2818,7 @@ public class HiddenApiUtil {
 
     private static void restoreInstallPlan(String[] args) {
         try {
-            int userId = parseIntArg(args, 1, 0);
+            int userId = requiredUser(args);
             if (args == null || args.length < 5) throw new IllegalArgumentException("restoreInstallPlan USER_ID PACKAGE APK_KIND BACKUP_INSTALLER [POLICY] [refresh]");
             DaemonOutput.current().print(AppInventoryUtil.restoreInstallPlan(userId, args[2], args[3], args[4], argAt(args, 5), hasRefreshArg(args)));
             System.exit(0);
@@ -2742,7 +2831,7 @@ public class HiddenApiUtil {
 
     private static DaemonRunResult restoreInstallPlanDaemonCommand(String[] args) {
         try {
-            return new DaemonRunResult(0, AppInventoryUtil.restoreInstallPlan(parseIntArg(args, 1, 0), argAt(args, 2), argAt(args, 3), argAt(args, 4), argAt(args, 5), hasRefreshArg(args)));
+            return new DaemonRunResult(0, AppInventoryUtil.restoreInstallPlan(requiredUser(args), argAt(args, 2), argAt(args, 3), argAt(args, 4), argAt(args, 5), hasRefreshArg(args)));
         } catch (Throwable t) {
             return new DaemonRunResult(1, "RESTORE_INSTALL_PLAN_FAILED\t" + sanitizeMachineValue(t.getClass().getName()) + "\n");
         }
@@ -2750,7 +2839,7 @@ public class HiddenApiUtil {
 
     private static void restoreInstallPlanBatch(String[] args) {
         try {
-            int userId = parseIntArg(args, 1, 0);
+            int userId = requiredUser(args);
             if (args == null || args.length < 5) throw new IllegalArgumentException("restoreInstallPlanBatch USER_ID PACKAGE APK_KIND BACKUP_INSTALLER [PACKAGE APK_KIND BACKUP_INSTALLER...] [POLICY] [refresh]");
             String policy = "auto";
             ArrayList<String> specs = new ArrayList<>();
@@ -2773,7 +2862,7 @@ public class HiddenApiUtil {
     private static DaemonRunResult restoreInstallPlanBatchDaemonCommand(String[] args) {
         try {
             if (args == null || args.length < 5) return new DaemonRunResult(1, "RESTORE_INSTALL_PLAN_BATCH_FAILED\tBAD_ARGS\n");
-            int userId = parseIntArg(args, 1, 0);
+            int userId = requiredUser(args);
             String policy = "auto";
             ArrayList<String> specs = new ArrayList<>();
             for (int i = 2; i < args.length; i++) {
@@ -2805,7 +2894,7 @@ public class HiddenApiUtil {
 
     private static void appInventoryPostInstallFactsBatch(String[] args) {
         try {
-            int userId = parseIntArg(args, 1, 0);
+            int userId = requiredUser(args);
             String[] pkgs = packageArgsWithoutRefresh(args, 2);
             DaemonOutput.current().print(AppInventoryUtil.packageFactsBatch(userId, pkgs, true));
             System.exit(0);
@@ -2817,7 +2906,7 @@ public class HiddenApiUtil {
 
     private static DaemonRunResult appInventoryPostInstallFactsBatchDaemonCommand(String[] args) {
         try {
-            int userId = parseIntArg(args, 1, 0);
+            int userId = requiredUser(args);
             String[] pkgs = packageArgsWithoutRefresh(args, 2);
             return new DaemonRunResult(0, AppInventoryUtil.packageFactsBatch(userId, pkgs, true));
         } catch (Throwable t) {
@@ -2851,22 +2940,24 @@ public class HiddenApiUtil {
             }
             for (String[] r : roles) {
                 boolean any = false;
-                if (roleManager != null && m != null) {
-                    try {
-                        Object holders = m.invoke(roleManager, r[1], UserHandleHidden.of(userId));
-                        if (holders instanceof List) {
-                            for (Object h : (List<?>) holders) {
-                                String pkg = String.valueOf(h == null ? "" : h);
-                                if (pkg.length() == 0) continue;
-                                any = true;
-                                appendRoleFact(out, pm, pmHidden, userId, r[0], pkg, "RoleManager", "ok");
-                            }
-                        }
-                    } catch (Throwable t) {
-                        out.append("ERR\t").append(r[0]).append("\t-\t").append(userId).append("\tRoleManager\tfalse\t-1\t-\t")
-                                .append(sanitizeMachineValue(t.getClass().getSimpleName())).append('\n');
+                if (roleManager == null || m == null) {
+                    out.append("ERR\t").append(r[0]).append("\t-\t").append(userId)
+                            .append("\tRoleManager\tfalse\t-1\t-\trole_api_unavailable\n");
+                    continue;
+                }
+                try {
+                    Object holders = m.invoke(roleManager, r[1], UserHandleHidden.of(userId));
+                    if (!(holders instanceof List)) throw new IllegalStateException("invalid_role_response");
+                    for (Object h : (List<?>) holders) {
+                        String pkg = String.valueOf(h == null ? "" : h);
+                        if (pkg.length() == 0) continue;
                         any = true;
+                        appendRoleFact(out, pm, pmHidden, userId, r[0], pkg, "RoleManager", "ok");
                     }
+                } catch (Throwable t) {
+                    out.append("ERR\t").append(r[0]).append("\t-\t").append(userId).append("\tRoleManager\tfalse\t-1\t-\t")
+                            .append(sanitizeMachineValue(t.getClass().getSimpleName())).append('\n');
+                    continue;
                 }
                 if (!any) {
                     out.append("MISS\t").append(r[0]).append("\t-\t").append(userId).append("\tRoleManager\tfalse\t-1\t-\tno_holder\n");
@@ -2891,20 +2982,20 @@ public class HiddenApiUtil {
     }
 
     private static void defaultRoleFacts(String[] args) {
-        int userId = parseIntArg(args, 1, 0);
+        int userId = requiredUser(args);
         DaemonOutput.current().print(defaultRoleFactsOutput(userId));
         System.exit(0);
     }
 
     private static DaemonRunResult defaultRoleFactsDaemonCommand(String[] args) {
-        try { return new DaemonRunResult(0, defaultRoleFactsOutput(parseIntArg(args, 1, 0))); }
+        try { return new DaemonRunResult(0, defaultRoleFactsOutput(requiredUser(args))); }
         catch (Throwable t) { return new DaemonRunResult(1, "DEFAULT_ROLE_FACTS_FAILED\t" + sanitizeMachineValue(t.getClass().getName()) + "\n"); }
     }
 
 
     private static void packageFacts(String[] args) {
         try {
-            int userId = parseIntArg(args, 1, 0);
+            int userId = requiredUser(args);
             if (args == null || args.length < 3) throw new IllegalArgumentException("packageFacts USER_ID PACKAGE [refresh]");
             DaemonOutput.current().print(AppInventoryUtil.packageFactsSingle(userId, args[2], hasRefreshArg(args)));
             System.exit(0);
@@ -2917,7 +3008,7 @@ public class HiddenApiUtil {
 
     private static DaemonRunResult packageFactsDaemonCommand(String[] args) {
         try {
-            int userId = parseIntArg(args, 1, 0);
+            int userId = requiredUser(args);
             String pkg = argAt(args, 2);
             return new DaemonRunResult(0, AppInventoryUtil.packageFactsSingle(userId, pkg, hasRefreshArg(args)));
         } catch (Throwable t) {
@@ -2947,7 +3038,7 @@ public class HiddenApiUtil {
         if (args.length!=5 || !"refresh".equals(args[3])) throw new IllegalArgumentException("restorePackageVisible USER PACKAGE refresh MAP_ROOT");
         String run=System.getenv("SPEEDBACKUP_RUN_TMPDIR");
         if (run==null || !run.equals(args[4])) throw new IllegalArgumentException("package map root mismatch");
-        int user=Integer.parseInt(args[1]);
+        int user=requiredUser(args);
         String facts;
         try { facts=AppInventoryUtil.packageVisibleAfterInstallFacts(user,args[2],true); }
         catch(Exception e){return new DaemonRunResult(1,"RESTORE_PACKAGE_VISIBLE_MISS\n");}
@@ -2960,15 +3051,15 @@ public class HiddenApiUtil {
                     if(e.code==3)return new DaemonRunResult(3,facts);
                     throw e;
                 }
-                break;
+                return new DaemonRunResult(0,facts);
             }
         }
-        return new DaemonRunResult(0,facts);
+        return new DaemonRunResult(1,"RESTORE_PACKAGE_VISIBLE_MISS\n");
     }
 
     private static void packageVisibleAfterInstall(String[] args) {
         try {
-            int userId = parseIntArg(args, 1, 0);
+            int userId = requiredUser(args);
             if (args == null || args.length < 3) throw new IllegalArgumentException("packageVisibleAfterInstall USER_ID PACKAGE [refresh]");
             DaemonOutput.current().print(AppInventoryUtil.packageVisibleAfterInstallFacts(userId, args[2], hasRefreshArg(args)));
             System.exit(0);
@@ -2980,7 +3071,7 @@ public class HiddenApiUtil {
     }
 
     private static DaemonRunResult packageVisibleAfterInstallDaemonCommand(String[] args) {
-        try { return new DaemonRunResult(0, AppInventoryUtil.packageVisibleAfterInstallFacts(parseIntArg(args, 1, 0), argAt(args, 2), hasRefreshArg(args))); }
+        try { return new DaemonRunResult(0, AppInventoryUtil.packageVisibleAfterInstallFacts(requiredUser(args), argAt(args, 2), hasRefreshArg(args))); }
         catch (Throwable t) { return new DaemonRunResult(1, "PACKAGE_VISIBLE_AFTER_INSTALL_FAILED\t" + sanitizeMachineValue(t.getClass().getName()) + "\n"); }
     }
 
@@ -3009,20 +3100,20 @@ public class HiddenApiUtil {
 
 
     private static void storageVolumeFacts(String[] args) {
-        int userId = parseIntArg(args, 1, 0);
+        int userId = requiredUser(args);
         String path = argAt(args, 2);
         DaemonOutput.current().print(AppInventoryUtil.storageVolumeFactsOutput(userId, path));
         System.exit(0);
     }
 
     private static DaemonRunResult storageVolumeFactsDaemonCommand(String[] args) {
-        try { return new DaemonRunResult(0, AppInventoryUtil.storageVolumeFactsOutput(parseIntArg(args, 1, 0), argAt(args, 2))); }
+        try { return new DaemonRunResult(0, AppInventoryUtil.storageVolumeFactsOutput(requiredUser(args), argAt(args, 2))); }
         catch (Throwable t) { return new DaemonRunResult(1, "STORAGE_VOLUME_FACTS_FAILED\t" + sanitizeMachineValue(t.getClass().getName()) + "\n"); }
     }
 
     private static void homeImeLauncherFacts(String[] args) {
         try {
-            int userId = parseIntArg(args, 1, 0);
+            int userId = requiredUser(args);
             DaemonOutput.current().print(AppInventoryUtil.homeImeLauncherFactsOutput(userId, hasRefreshArg(args)));
             System.exit(0);
         } catch (Throwable t) {
@@ -3033,18 +3124,18 @@ public class HiddenApiUtil {
     }
 
     private static DaemonRunResult homeImeLauncherFactsDaemonCommand(String[] args) {
-        try { return new DaemonRunResult(0, AppInventoryUtil.homeImeLauncherFactsOutput(parseIntArg(args, 1, 0), hasRefreshArg(args))); }
+        try { return new DaemonRunResult(0, AppInventoryUtil.homeImeLauncherFactsOutput(requiredUser(args), hasRefreshArg(args))); }
         catch (Throwable t) { return new DaemonRunResult(1, "HOME_IME_LAUNCHER_FACTS_FAILED\t" + sanitizeMachineValue(t.getClass().getName()) + "\n"); }
     }
 
     private static void storageMediaFacts(String[] args) {
-        int userId = parseIntArg(args, 1, 0);
+        int userId = requiredUser(args);
         DaemonOutput.current().print(storageMediaFactsOutput(userId));
         System.exit(0);
     }
 
     private static DaemonRunResult storageMediaFactsDaemonCommand(String[] args) {
-        try { return new DaemonRunResult(0, storageMediaFactsOutput(parseIntArg(args, 1, 0))); }
+        try { return new DaemonRunResult(0, storageMediaFactsOutput(requiredUser(args))); }
         catch (Throwable t) { return new DaemonRunResult(1, "STORAGE_MEDIA_FACTS_FAILED\t" + sanitizeMachineValue(t.getClass().getName()) + "\n"); }
     }
 
@@ -3071,10 +3162,16 @@ public class HiddenApiUtil {
         }
     }
 
+    private static int requiredUser(String[] args) {
+        String value = argAt(args, 1).trim();
+        if (!value.matches("[0-9]+")) throw new IllegalArgumentException("invalid Android user");
+        return Integer.parseInt(value);
+    }
+
     private static int parseIntArg(String[] args, int index, int fallback) {
         try {
             if (args == null || args.length <= index) return fallback;
-            return Integer.parseInt(args[index]);
+            return Integer.parseInt(args[index].trim());
         } catch (Throwable ignored) {
             return fallback;
         }
@@ -3353,19 +3450,21 @@ public class HiddenApiUtil {
         try {
             int userId = Integer.parseInt(args[1]);
             List<String> packages = collectPackageNames(args, 2);
+            boolean failed = packages.isEmpty();
             for (String packageName : packages) {
                 if (packageName == null || packageName.isEmpty()) {
                     continue;
                 }
-                if (ActivityCompat.forceStopPackageNoThrow(packageName, userId)) {
+                if (!AudioPlaybackGuard.blocks(userId, packageName) && ActivityCompat.forceStopPackageNoThrow(packageName, userId)) {
                     DaemonOutput.current().println("FORCE_STOP_OK package=" + sanitizeDiagValue(packageName) + " user=" + userId);
                     human(packageName, "備份前停止完成");
                 } else {
+                    failed = true;
                     DaemonOutput.current().println("FORCE_STOP_FAILED_SKIP package=" + sanitizeDiagValue(packageName) + " user=" + userId);
                     human(packageName, "備份前停止失敗，已略過");
                 }
             }
-            System.exit(0);
+            System.exit(failed ? 1 : 0);
         } catch (Exception e) {
             e.printStackTrace(System.err);
             System.exit(1);
@@ -3598,7 +3697,7 @@ public class HiddenApiUtil {
     // Compatibility / fallback handling.
     private static Set<String> getDeviceIdleWhitelistViaShell() {
         Set<String> result = new HashSet<>();
-        String output = execShellCapture("dumpsys deviceidle whitelist");
+        String output = execShellCapture("/system/bin/dumpsys", "deviceidle", "whitelist");
         for (String line : output.split("\\r?\\n")) {
             line = line.trim();
             if (line.isEmpty()) continue;
@@ -3629,9 +3728,9 @@ public class HiddenApiUtil {
         return result;
     }
 
-    private static String execShellCapture(String command) {
+    private static String execShellCapture(String... command) {
         try {
-            BoundedShell.Result result = BoundedShell.run(command, 5000);
+            BoundedShell.Result result = BoundedShell.run(5000, command);
             return result.code == 0 ? result.output : "";
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
@@ -3736,5 +3835,12 @@ public class HiddenApiUtil {
             throw new IllegalArgumentException("missing group end marker ]");
         }
         return groups;
+    }
+
+    private static int expectedUserId(String[] args) {
+        if (args == null || args.length <= 2) return -1;
+        if (args[2] == null || !args[2].matches("[0-9]+"))
+            throw new IllegalArgumentException("invalid expected user");
+        return Integer.parseInt(args[2]);
     }
 }

@@ -9,12 +9,20 @@ use std::os::unix::fs::{FileTypeExt, OpenOptionsExt};
 use std::path::Path;
 use std::time::{Duration, Instant};
 
-#[path = "../tar_progress.rs"]
+#[path = "../storage/local_worker.rs"]
+pub(crate) mod local_worker;
+#[path = "../remote/stream_state.rs"]
+pub(crate) mod stream_state;
+#[path = "../remote/stream_wait.rs"]
+pub(crate) mod stream_wait;
+#[path = "../storage/tar_progress.rs"]
 mod tar_progress;
-#[path = "../tty_relay.rs"]
+#[path = "../ui/tty_relay.rs"]
 mod tty_relay;
-#[path = "../local_worker.rs"]
-mod local_worker;
+#[path = "../ui/tty_session.rs"]
+pub(crate) mod tty_session;
+#[path = "../runtime/volume_watch.rs"]
+mod volume_watch;
 
 // Relay v2 includes bounded FIFO/queue drain on parent death and graceful signals.
 const VERSION: &str = speedbackup_native_rs::versions::EVENTWAIT;
@@ -54,7 +62,10 @@ fn usage(argv0: &str) {
     eprintln!("  {} socket-ready PATH TIMEOUT_MS [TAG]", argv0);
     eprintln!("  {} pid-exit PID TIMEOUT_MS [TAG]", argv0);
     eprintln!("  {} pid-exit-event PID TIMEOUT_MS [boottime]", argv0);
-    eprintln!("  {} path-pid PATH exists|missing|socket PID START|- TIMEOUT_MS", argv0);
+    eprintln!(
+        "  {} path-pid PATH exists|missing|socket PID START|- TIMEOUT_MS",
+        argv0
+    );
     eprintln!("  {} pid-or-file PID FATAL_FILE TIMEOUT_MS [TAG]", argv0);
     eprintln!("  {} pipeline-watch PID_LIST_FILE FATAL_FILE|- PROGRESS_FILE|- IDLE_MS TIMEOUT_MS [TAG] [--json|--tsv]", argv0);
     eprintln!("  {} pipeline-rate-watch PID_LIST_FILE FATAL_FILE|- PROGRESS_FILE|- IDLE_MS TIMEOUT_MS MIN_BPS WINDOW_MS [TAG] [--json|--tsv]", argv0);
@@ -151,7 +162,15 @@ fn wait_pid_or_file(pid: i32, fatal_file: &str, timeout_ms: i64, tag: &str) -> i
     if pid <= 0 {
         return 2;
     }
-    if !pid_alive(pid) {
+    let start_id = wait_pid_identity(pid).ok();
+    let mut watched = [PipelinePid::new(pid)];
+    let mut pollfds = Vec::new();
+    let mut gone = || {
+        wait_pipeline_exit(&mut watched, &mut pollfds, 0);
+        !watched[0].alive()
+            || start_id.is_some_and(|id| wait_pid_identity(pid).is_ok_and(|now| now != id))
+    };
+    if gone() {
         println!("done\t0\t{}\tpid-exit", tag);
         return 0;
     }
@@ -216,7 +235,7 @@ fn wait_pid_or_file(pid: i32, fatal_file: &str, timeout_ms: i64, tag: &str) -> i
             println!("fatal\t126\t{}\tfatal-file", tag);
             return 126;
         }
-        if !pid_alive(pid) {
+        if gone() {
             finish(ifd);
             println!("done\t0\t{}\tpid-exit", tag);
             return 0;
@@ -346,7 +365,11 @@ fn wait_fifo_event(
             Ok(v) => v,
             Err(_) => return 2,
         };
-        open(c.as_ptr(), O_RDWR | O_NONBLOCK | O_CLOEXEC, 0)
+        open(
+            c.as_ptr(),
+            O_RDWR | O_NONBLOCK | O_CLOEXEC | speedbackup_native_rs::O_NOFOLLOW_NATIVE | 0o400,
+            0,
+        )
     };
     if fd < 0 {
         eprintln!(
@@ -354,6 +377,10 @@ fn wait_fifo_event(
             fifo,
             c_strerror(&std::io::Error::last_os_error())
         );
+        return 3;
+    }
+    if !std::fs::metadata(format!("/proc/self/fd/{fd}")).is_ok_and(|m| m.file_type().is_fifo()) {
+        unsafe { close(fd) };
         return 3;
     }
     let has_fatal = !fatal_file.is_empty() && fatal_file != "-";
@@ -637,17 +664,11 @@ fn discover_children_once(pids: &mut Vec<PipelinePid>) {
             Ok(v) => v,
             Err(_) => continue,
         };
-        let mut buf = [0u8; 4095];
-        let n = loop {
-            match f.read(&mut buf) {
-                Ok(n) => break n,
-                Err(ref e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
-                Err(_) => break 0,
-            }
-        };
-        if n == 0 {
+        let mut buf = Vec::new();
+        if (&mut f).take(1048577).read_to_end(&mut buf).is_err() || buf.len() > 1048576 {
             continue;
         }
+        let n = buf.len();
         for tok in buf[..n].split(|b| matches!(*b, b' ' | b'\t' | b'\n' | b'\r')) {
             if tok.is_empty() {
                 continue;
@@ -1006,8 +1027,18 @@ struct PipelineRateWatchArgs<'a> {
 }
 
 fn pipeline_rate_watch(args: PipelineRateWatchArgs<'_>) -> i32 {
+    let mut pids = load_pid_file(args.pid_file);
+    watch_rate(args, &mut pids, None, emit_pipeline_event)
+}
+
+fn watch_rate(
+    args: PipelineRateWatchArgs<'_>,
+    pids: &mut Vec<PipelinePid>,
+    job: Option<(u64, bool)>,
+    emit_pipeline_event: fn(EmitPipelineEventArgs<'_>),
+) -> i32 {
     let PipelineRateWatchArgs {
-        pid_file,
+        pid_file: _,
         fatal_file,
         progress_file,
         idle_ms,
@@ -1031,7 +1062,6 @@ fn pipeline_rate_watch(args: PipelineRateWatchArgs<'_>) -> i32 {
         window_ms_in
     };
 
-    let mut pids = load_pid_file(pid_file);
     if pids.is_empty() {
         return 2;
     }
@@ -1050,6 +1080,23 @@ fn pipeline_rate_watch(args: PipelineRateWatchArgs<'_>) -> i32 {
         return 126;
     }
 
+    // A WebDAV log may be created after the first PUT starts. Do not
+    // interpret /dev/null, a directory or a symlink as progress.
+    let sample_progress = || {
+        if job.is_some() {
+            let meta = fs::symlink_metadata(progress_file).ok()?;
+            if !meta.is_file() {
+                return None;
+            }
+            return Some((
+                meta.len() as i64,
+                meta.mtime()
+                    .saturating_mul(1_000_000_000)
+                    .saturating_add(meta.mtime_nsec()),
+            ));
+        }
+        stat_progress(progress_file)
+    };
     let mut last_size: i64 = -1;
     let mut window_size: i64 = -1;
     let mut last_stamp: i64 = -1;
@@ -1058,12 +1105,12 @@ fn pipeline_rate_watch(args: PipelineRateWatchArgs<'_>) -> i32 {
     let mut window_start_ms: i64 = 0;
     let mut last_cpu_ticks: i64 = 0;
     if progress_enabled {
-        if let Some((sz, stp)) = stat_progress(progress_file) {
+        if let Some((sz, stp)) = sample_progress() {
             progress_seen = true;
             last_size = sz;
             last_stamp = stp;
             last_progress_ms = 0;
-            last_cpu_ticks = sum_pipeline_cpu_ticks(&pids);
+            last_cpu_ticks = sum_pipeline_cpu_ticks(pids);
             window_start_ms = 0;
             window_size = sz;
         }
@@ -1072,8 +1119,18 @@ fn pipeline_rate_watch(args: PipelineRateWatchArgs<'_>) -> i32 {
     loop {
         let now = start.elapsed().as_millis() as i64;
         let mut wait_ms: i64 = 500;
-        wait_pipeline_exit(&mut pids, &mut exit_pollfds, 0);
-        discover_children_once(&mut pids);
+        wait_pipeline_exit(pids, &mut exit_pollfds, 0);
+        if let Some((stamp, upload)) = job {
+            if let Err(rc) = stream_wait::refresh(&mut pids[0], stamp) {
+                return rc;
+            }
+            wait_ms = 100;
+            if upload {
+                discover_children_once(pids);
+            }
+        } else {
+            discover_children_once(pids);
+        }
         let alive = pids.iter().filter(|p| p.alive()).count() as i32;
         if fatal_enabled && file_nonempty(Path::new(fatal_file)) {
             emit_pipeline_event(EmitPipelineEventArgs {
@@ -1102,13 +1159,13 @@ fn pipeline_rate_watch(args: PipelineRateWatchArgs<'_>) -> i32 {
             return 0;
         }
         if progress_enabled {
-            if let Some((sz, stp)) = stat_progress(progress_file) {
+            if let Some((sz, stp)) = sample_progress() {
                 if !progress_seen || sz != last_size || stp != last_stamp {
                     progress_seen = true;
                     last_size = sz;
                     last_stamp = stp;
                     last_progress_ms = now;
-                    last_cpu_ticks = sum_pipeline_cpu_ticks(&pids);
+                    last_cpu_ticks = sum_pipeline_cpu_ticks(pids);
                     if window_size < 0 {
                         window_size = sz;
                         window_start_ms = now;
@@ -1116,8 +1173,17 @@ fn pipeline_rate_watch(args: PipelineRateWatchArgs<'_>) -> i32 {
                 }
                 if min_bps > 0 && progress_seen && now - window_start_ms >= window_ms {
                     let dt = now - window_start_ms;
+                    if sz < window_size {
+                        window_start_ms = now;
+                        window_size = sz;
+                        continue;
+                    }
                     let db = sz - window_size;
-                    let bps = if dt > 0 { db * 1000 / dt } else { 0 };
+                    let bps = if dt > 0 {
+                        db.saturating_mul(1000) / dt
+                    } else {
+                        0
+                    };
                     if bps < min_bps {
                         let extra = format!(
                             "bytesPerSec={}\tminBytesPerSec={}\twindowMs={}",
@@ -1140,7 +1206,7 @@ fn pipeline_rate_watch(args: PipelineRateWatchArgs<'_>) -> i32 {
                 }
             }
             if idle_ms > 0 && progress_seen && now - last_progress_ms >= idle_ms {
-                let cpu_now = sum_pipeline_cpu_ticks(&pids);
+                let cpu_now = sum_pipeline_cpu_ticks(pids);
                 let extra = format!(
                     "idleMs={}\tcpuTicksDelta={}",
                     now - last_progress_ms,
@@ -1189,19 +1255,21 @@ fn pipeline_rate_watch(args: PipelineRateWatchArgs<'_>) -> i32 {
             }
         }
         wait_pipeline_exit(
-            &mut pids,
+            pids,
             &mut exit_pollfds,
             if wait_ms > 0 { wait_ms } else { 100 },
         );
     }
 }
 
-fn cleanup_owned(run_id: &str, tmpdir: &str) -> i32 {
+pub(crate) fn cleanup_owned(run_id: &str, tmpdir: &str) -> i32 {
     let prefix = speedbackup_native_rs::host_path!("/.r/t/.run_");
     if run_id.is_empty() || tmpdir.is_empty() {
         return 2;
     }
-    if !tmpdir.starts_with(prefix) && !tmpdir.starts_with(speedbackup_native_rs::host_path!("/.speedbackup_tmp/.run_")) {
+    if !tmpdir.starts_with(prefix)
+        && !tmpdir.starts_with(speedbackup_native_rs::host_path!("/.speedbackup_tmp/.run_"))
+    {
         println!("skip\t0\tcleanup-owned\tunsafe-path\tpath={}", tmpdir);
         return 0;
     }
@@ -1213,7 +1281,13 @@ fn cleanup_owned(run_id: &str, tmpdir: &str) -> i32 {
     // both ancestors before reading owner.pid; a prefix alone permits symlinks
     // and descendants outside the intended run root.
     let run = Path::new(tmpdir);
-    let base = Path::new(if tmpdir.starts_with(speedbackup_native_rs::host_path!("/.speedbackup_tmp/")) {speedbackup_native_rs::host_path!("/.speedbackup_tmp")} else {speedbackup_native_rs::host_path!("/.r/t")});
+    let base = Path::new(
+        if tmpdir.starts_with(speedbackup_native_rs::host_path!("/.speedbackup_tmp/")) {
+            speedbackup_native_rs::host_path!("/.speedbackup_tmp")
+        } else {
+            speedbackup_native_rs::host_path!("/.r/t")
+        },
+    );
     let private_root_dir = |p: &Path| {
         speedbackup_native_rs::host_identity(p).unwrap_or(false)
             && fs::symlink_metadata(p)
@@ -1228,15 +1302,22 @@ fn cleanup_owned(run_id: &str, tmpdir: &str) -> i32 {
     if owner_path.len() >= PATH_MAX_SAFE {
         return 2;
     }
-    let mut owner_file = match fs::OpenOptions::new().read(true)
-        .custom_flags(O_NOFOLLOW_NATIVE | O_NONBLOCK | O_CLOEXEC).open(&owner_path) {
+    let mut owner_file = match fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(O_NOFOLLOW_NATIVE | O_NONBLOCK | O_CLOEXEC)
+        .open(&owner_path)
+    {
         Ok(f) => f,
         Err(_) => {
             println!("skip\t0\tcleanup-owned\tno-owner\tpath={}", tmpdir);
             return 0;
         }
     };
-    if !owner_file.metadata().map(|m| m.is_file() && m.uid() == 0 && m.nlink() == 1).unwrap_or(false) {
+    if !owner_file
+        .metadata()
+        .map(|m| m.is_file() && m.uid() == 0 && m.nlink() == 1)
+        .unwrap_or(false)
+    {
         println!("skip\t0\tcleanup-owned\tunsafe-owner\tpath={}", tmpdir);
         return 0;
     }
@@ -1263,7 +1344,11 @@ fn cleanup_owned(run_id: &str, tmpdir: &str) -> i32 {
     }
     // Rust's Unix directory removal uses directory-relative operations and
     // does not recursively follow symlinks encountered inside the tree.
-    let rc = if fs::remove_dir_all(run).is_ok() { 0 } else { 1 };
+    let rc = if fs::remove_dir_all(run).is_ok() {
+        0
+    } else {
+        1
+    };
     if rc == 0 {
         println!(
             "done\t0\tcleanup-owned\tremoved\tpath={}\towner={}",
@@ -1281,37 +1366,101 @@ fn cleanup_owned(run_id: &str, tmpdir: &str) -> i32 {
 
 // Run just the SMB metadata reader. The child stays owned until wait(), so a
 // cancellation cannot signal a recycled PID or a different backup operation.
-fn selection_smb_read(marker: &Path, program: &Path, args: &[String]) -> i32 {
+pub(crate) fn selection_smb_read(marker: &Path, program: &Path, args: &[String]) -> i32 {
     use std::os::unix::process::CommandExt;
-    if marker.file_name().and_then(|v| v.to_str()) != Some("cancel-read") ||
-        program.file_name().and_then(|v| v.to_str()) != Some("smbclient") {
+    if marker.file_name().and_then(|v| v.to_str()) != Some("cancel-read")
+        || program.file_name().and_then(|v| v.to_str()) != Some("smbclient")
+    {
         return 2;
     }
-    if marker.exists() { return 130; }
+    if marker.exists() {
+        return 130;
+    }
     let parent = std::process::id() as i32;
     let mut cmd = std::process::Command::new(program);
     cmd.args(args);
     unsafe {
         cmd.pre_exec(move || {
-            extern "C" { fn prctl(option: i32, a: std::os::raw::c_ulong, b: std::os::raw::c_ulong, c: std::os::raw::c_ulong, d: std::os::raw::c_ulong) -> i32; fn getppid() -> i32; }
-            if prctl(1, 9, 0, 0, 0) != 0 { return Err(std::io::Error::last_os_error()); }
-            if getppid() != parent { return Err(std::io::Error::from_raw_os_error(4)); }
+            extern "C" {
+                fn prctl(
+                    option: i32,
+                    a: std::os::raw::c_ulong,
+                    b: std::os::raw::c_ulong,
+                    c: std::os::raw::c_ulong,
+                    d: std::os::raw::c_ulong,
+                ) -> i32;
+                fn getppid() -> i32;
+            }
+            if prctl(1, 9, 0, 0, 0) != 0 {
+                return Err(std::io::Error::last_os_error());
+            }
+            if getppid() != parent {
+                return Err(std::io::Error::from_raw_os_error(4));
+            }
             Ok(())
         });
     }
-    let Ok(mut child) = cmd.spawn() else { return 125; };
+    let Ok(mut child) = cmd.spawn() else {
+        return 125;
+    };
+    selection_smb_wait(marker, &mut child)
+}
+
+pub(crate) fn selection_smb_wait(marker: &Path, child: &mut std::process::Child) -> i32 {
     let pid = child.id() as i32;
     let outcome = match fifo_process_snapshot(pid) {
         Some((start, _)) => speedbackup_native_rs::event_condition::path_pid(
-            marker, "exists", pid, &start.to_string(), Duration::from_secs(10)),
+            marker,
+            "exists",
+            pid,
+            &start.to_string(),
+            Duration::from_secs(10),
+        ),
         None => 125,
     };
-    if outcome != 3 { let _ = child.kill(); }
+    if outcome != 3 {
+        let _ = child.kill();
+    }
     let status = child.wait();
     match outcome {
         0 => 130,
         3 => status.ok().and_then(|s| s.code()).unwrap_or(125),
         other => other,
+    }
+}
+
+fn service_exit(args: &[String]) -> i32 {
+    let socket = Path::new(&args[3]);
+    let deadline = Instant::now() + Duration::from_secs(2);
+    let mut wake = event_condition::PathWake::new(&[socket]);
+    if let Some(pid) = parse_pid_arg_strict(&args[2]) {
+        let rc = wait_pid_exit_poll(
+            pid,
+            deadline
+                .saturating_duration_since(Instant::now())
+                .as_millis() as i64,
+            "service",
+        );
+        if rc != 0 {
+            return rc;
+        }
+    } else if !args[2].is_empty() {
+        return 2;
+    }
+    loop {
+        match fs::symlink_metadata(socket) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => break 0,
+            Err(_) => break 4,
+            Ok(m) if !m.file_type().is_socket() => break 4,
+            _ => {}
+        }
+        let left = deadline.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            break 124;
+        }
+        if wake.wait(None, left, false).is_err() {
+            break 4;
+        }
     }
 }
 
@@ -1323,6 +1472,11 @@ pub(crate) fn run() {
     let args: Vec<String> = crate::multicall::args().collect();
     let argv0 = args.first().map(|s| s.as_str()).unwrap_or("eventwait");
     let rc = match args.get(1).map(|s| s.as_str()) {
+        Some("stream-state") => stream_state::run(&args[2..]),
+        Some("volume-stop" | "stream-job" | "bounded-job" | "terminate-job") => {
+            stream_wait::run(&args[1..])
+        }
+        Some("tty-session") => tty_session::run(&args[2..]),
         Some("tty-relay") if args.len() == 7 => {
             match (args[5].parse::<i32>(), args[6].parse::<u64>()) {
                 (Ok(pid), Ok(start)) => tty_relay::run(&args[2], &args[3], &args[4], pid, start),
@@ -1376,20 +1530,42 @@ pub(crate) fn run() {
             usage(argv0);
             0
         }
-        Some("local-worker-watch" | "local-worker-any" | "local-worker-keys" | "local-worker-rescue") => local_worker::run(&args[1..]),
-        Some("pid-exit-event") if args.len() == 4 || args.len()==5&&args[4]=="boottime" => {
-            match (args[2].parse::<i32>(),args[3].parse::<u64>()) {
-                (Ok(pid),Ok(ms)) if ms<=86_400_000=>event_condition::pid_exit_event(pid,Duration::from_millis(ms),args.len()==5),
-                _=>2,
+        Some(
+            "local-worker-init"
+            | "local-worker-arm"
+            | "local-worker-probe"
+            | "local-worker-cancel"
+            | "local-worker-drain"
+            | "local-worker-watch"
+            | "local-worker-any"
+            | "local-worker-admit"
+            | "local-worker-rescue",
+        ) => local_worker::run(&args[1..]),
+        Some("pid-exit-event") if args.len() == 4 || args.len() == 5 && args[4] == "boottime" => {
+            match (args[2].parse::<i32>(), args[3].parse::<u64>()) {
+                (Ok(pid), Ok(ms)) if ms <= 86_400_000 => {
+                    event_condition::pid_exit_event(pid, Duration::from_millis(ms), args.len() == 5)
+                }
+                _ => 2,
             }
         }
-        Some("selection-smb-read") if args.len() >= 5 => selection_smb_read(Path::new(&args[2]), Path::new(&args[3]), &args[4..]),
+        Some("selection-smb-read") if args.len() >= 5 => {
+            selection_smb_read(Path::new(&args[2]), Path::new(&args[3]), &args[4..])
+        }
         Some("path-pid") if args.len() == 7 => {
-            match (args[4].parse::<i32>(),args[6].parse::<u64>()) {
-                (Ok(pid),Ok(ms)) if ms<=86_400_000=>speedbackup_native_rs::event_condition::path_pid(Path::new(&args[2]),&args[3],pid,&args[5],Duration::from_millis(ms)),
-                _=>2,
+            match (args[4].parse::<i32>(), args[6].parse::<u64>()) {
+                (Ok(pid), Ok(ms)) if ms <= 86_400_000 => {
+                    speedbackup_native_rs::event_condition::path_pid(
+                        Path::new(&args[2]),
+                        &args[3],
+                        pid,
+                        &args[5],
+                        Duration::from_millis(ms),
+                    )
+                }
+                _ => 2,
             }
-        },
+        }
         Some("file-created") if args.len() >= 4 => wait_file_condition(
             "file-created",
             Path::new(&args[2]),
@@ -1427,6 +1603,8 @@ pub(crate) fn run() {
                 .map(|s| s.as_str())
                 .unwrap_or("file_size_stable"),
         ),
+        Some("volume-watch") => volume_watch::run(&args[2..]),
+        Some("service-exit") if args.len() == 4 => service_exit(&args),
         Some("pid-exit") if args.len() >= 4 => match parse_pid_arg_strict(&args[2]) {
             Some(pid) => wait_pid_exit_poll(
                 pid,
@@ -1447,7 +1625,11 @@ pub(crate) fn run() {
         Some("pipeline-watch") if args.len() >= 7 => {
             let mut tag = args.get(7).map(|s| s.as_str()).unwrap_or("pipeline_watch");
             let mut json = false;
-            if args.get(7).map(|s| matches!(s.as_str(), "--json" | "--tsv")).unwrap_or(false) {
+            if args
+                .get(7)
+                .map(|s| matches!(s.as_str(), "--json" | "--tsv"))
+                .unwrap_or(false)
+            {
                 json = args[7] == "--json";
                 tag = "pipeline_watch";
             }
@@ -1470,7 +1652,11 @@ pub(crate) fn run() {
                 .map(|s| s.as_str())
                 .unwrap_or("pipeline_rate_watch");
             let mut json = false;
-            if args.get(9).map(|s| matches!(s.as_str(), "--json" | "--tsv")).unwrap_or(false) {
+            if args
+                .get(9)
+                .map(|s| matches!(s.as_str(), "--json" | "--tsv"))
+                .unwrap_or(false)
+            {
                 json = args[9] == "--json";
                 tag = "pipeline_rate_watch";
             }
@@ -1522,7 +1708,7 @@ pub(crate) fn run() {
             2
         }
     };
-    std::process::exit(rc);
+    std::process::exit(crate::output_status(rc));
 }
 
 #[cfg(test)]

@@ -25,7 +25,9 @@ import androidx.compose.ui.Modifier
 import top.yukonga.miuix.kmp.nav.core.*
 import top.yukonga.miuix.kmp.nav.transition.NavTransitions
 
-internal val LocalNativeNavigationActive=staticCompositionLocalOf { true }
+// A predictive pop hands input ownership from one visible page to another.
+// Invalidate readers of the flag, not every composed row on both pages.
+internal val LocalNativeNavigationActive=compositionLocalOf { true }
 // Presentation eligibility includes revealed predictive-back parents, not just input ownership.
 internal val LocalNativePresentationVisible=compositionLocalOf { true }
 
@@ -89,7 +91,7 @@ internal fun <T:Any> NativeNavHost(
         }
     }
     // Route changes come from acknowledged controller models, never optimistic button clicks.
-    remember(route,value,backRoute,restoredParent) {
+    remember(route,value,backRoute,restoredParent,previewBack) {
         models[route]=value
         if(pendingOrigin!=null&&(route!=pendingOrigin||backRoute!=pendingTarget)){
             pendingOrigin=null;pendingTarget=null
@@ -97,6 +99,9 @@ internal fun <T:Any> NativeNavHost(
         val key=NativeRoute(route)
         if(pendingOrigin==route)return@remember true
         if(root&&stack.firstOrNull()!=key){stack.clear();stack.add(key)}
+        // A status update (for example loading -> ready) is not navigation.
+        // Do not retarget animatedTop when Back becomes enabled on a live page.
+        val changing=stack.lastOrNull()!=key
         val index=stack.indexOf(key)
         if(index>=0)while(stack.size>index+1)stack.removeAt(stack.lastIndex)
         else {
@@ -104,15 +109,18 @@ internal fun <T:Any> NativeNavHost(
             if(stack.size>=32)stack.removeAt(1)
             stack.add(key)
         }
-        // A sibling visit is not necessarily Back's destination (editor tabs, paging).
+        // Miuix drives motion from lastIndex. Resolve the actual parent in the
+        // same snapshot as the route change. A second, post-settle mutation
+        // would animate the same page again when a loading document disappears.
         val parent=stack.indexOf(NativeRoute(backRoute))
-        if(parent>=0&&parent<stack.lastIndex-1){
-            while(stack.size>parent+1)stack.removeAt(stack.lastIndex)
-            stack.add(key)
+        if(changing&&backRoute.isNotEmpty()&&parent>=0&&parent<stack.lastIndex-1){
+            while(stack.size>parent+2)stack.removeAt(parent+1)
         }
         if(restoredParent!=null&&previewBack&&backRoute.isNotEmpty()&&backRoute!=route&&NativeRoute(backRoute) !in stack){
             models[backRoute]=restoredParent
-            stack.add(stack.lastIndex.coerceAtLeast(0),NativeRoute(backRoute))
+            // A late parent replaces an unrelated preview without moving the active page.
+            if(!changing&&stack.size>1)stack[stack.lastIndex-1]=NativeRoute(backRoute)
+            else stack.add(stack.lastIndex,NativeRoute(backRoute))
         }
         // Bound snapshots even when a long jump skips entries that were never composed.
         if(models.size>64){
@@ -147,9 +155,10 @@ internal fun <T:Any> NativeNavHost(
             val currentBoundary by rememberUpdatedState(boundary)
             val motion=remember{NavSettleSpec.Spring()}
             val settleSpec=if(reducedMotion)snap<Float>() else spring<Float>(motion.dampingRatio,motion.stiffness)
-            LaunchedEffect(top,transition.isRunning,progress.value>0f) {
+            val boundaryMoving by remember(progress){derivedStateOf { progress.value>0f }}
+            LaunchedEffect(top,transition.isRunning,boundaryMoving) {
                 if(top){
-                    currentMotion(transition.isRunning||progress.value>0f)
+                    currentMotion(transition.isRunning||boundaryMoving)
                 }
             }
             DisposableEffect(key){onDispose{if(key !in stack&&key.id!=pendingOrigin)models.remove(key.id)}}

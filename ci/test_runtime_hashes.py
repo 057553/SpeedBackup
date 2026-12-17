@@ -24,20 +24,19 @@ class RuntimeHashesTest(unittest.TestCase):
             rows.append(f"{name} {hashlib.sha256(data).hexdigest()}\n")
         self.rows = "".join(rows).encode()
         self.manifest.write_bytes(self.rows)
-        (self.tools / "tools.sh").write_text("#!/system/bin/sh\n", encoding="ascii")
 
     def check(self):
         synchronize(self.manifest, self.tools, {}, check=True)
 
     def test_script_without_hash_table_and_modified_tool(self):
         self.check()
-        (self.tools / "busybox").write_bytes(b"changed")
-        with self.assertRaisesRegex(ValueError, "busybox: runtime SHA mismatch"):
+        (self.tools / "tar").write_bytes(b"changed")
+        with self.assertRaisesRegex(ValueError, "tar: runtime SHA mismatch"):
             self.check()
 
     def test_exact_inventory(self):
         rows = self.rows.splitlines(keepends=True)
-        for invalid in [rows[1:], rows + rows[:1], rows + [rows[0].replace(b"busybox ", b"extra ")]]:
+        for invalid in [rows[1:], rows + rows[:1], rows + [rows[0].replace(b"classes.dex ", b"extra ")]]:
             with self.subTest(rows=len(invalid)), self.assertRaises(ValueError):
                 parse_manifest(b"".join(invalid))
 
@@ -51,7 +50,7 @@ class RuntimeHashesTest(unittest.TestCase):
         after = parse_manifest(self.manifest.read_bytes())
         self.assertEqual([n for n in before if before[n] != after[n]], ["classes.dex"])
         with self.assertRaises(ValueError):
-            synchronize(self.manifest, self.tools, {"busybox": built}, check=False)
+            synchronize(self.manifest, self.tools, {"tar": built}, check=False)
 
     def test_packaged_tools_and_build_only_manifest(self):
         entries = parse_manifest(self.rows)

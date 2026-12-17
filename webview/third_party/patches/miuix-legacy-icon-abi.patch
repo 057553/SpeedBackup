@@ -1,8 +1,6 @@
-diff --git a/miuix-core/src/commonMain/kotlin/top/yukonga/miuix/kmp/icon/MiuixIcons.kt b/miuix-core/src/commonMain/kotlin/top/yukonga/miuix/kmp/icon/MiuixIcons.kt
-index 81ce638..084abd8 100644
 --- a/miuix-core/src/commonMain/kotlin/top/yukonga/miuix/kmp/icon/MiuixIcons.kt
 +++ b/miuix-core/src/commonMain/kotlin/top/yukonga/miuix/kmp/icon/MiuixIcons.kt
-@@ -8,4 +8,26 @@ object MiuixIcons {
+@@ -8,4 +8,26 @@
       * Variable symbol icon family backed by built-in continuous-weight outlines.
       */
      object Symbol
@@ -35,8 +33,8 @@ index 81ce638..084abd8 100644
          if (v.isNullOrBlank()) "-rc" else "-rc$v"
      }
  
--    else -> "-${getGitHashShort()}-sb1-SNAPSHOT"
-+    else -> "-${getGitHashShort()}-sb2-SNAPSHOT"
+-    else -> "-${getGitHashShort()}-SNAPSHOT"
++    else -> "-25f832f-sb3-SNAPSHOT"
  }
  
  group = BuildConfig.LIBRARY_ID

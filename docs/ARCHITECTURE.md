@@ -2,21 +2,13 @@
 
 [返回首頁](../README.md) · [使用指南](USER_GUIDE.md) · [設定參考](CONFIGURATION.md) · [常見問題](FAQ.md) · [架構說明](ARCHITECTURE.md)
 
-## 介面與腳本語言
+## 介面與後端語言
 
-切換繁體／簡體後會儲存語言設定，閒置時自動重新載入腳本並回到設定頁；工作執行中收到語言切換時，會等工作安全收尾後再載入，不會重跑工作。既有日誌維持原文。
-
-繁簡轉換由 Dex CLI 單次啟動、串流處理，依固定 OpenCC `s2twp`／`tw2sp` 設定執行正規化、詞組切分與有序轉換，並共用至 APK 介面與 Dex 通知；資料版本見 `third_party/opencc-phrases/upstream.json`。改善「頭髮／發現」「乾淨／餅乾」「皇后／後來」等字形選擇，並保留專案用詞。這是詞組與地區用詞轉換，不是理解整句的翻譯模型；Java 實作依固定設定執行，未嵌入 OpenCC 原生函式庫。
-
-正式腳本切回繁體時，另以該版本生成的完整行對照表還原已知差異；v1117 已在備用機驗證 11 次往返 SHA-256 相同。使用者自行修改或其他版本未收錄的行不保證無損，一般文字與 conf 也不套用腳本還原規則。
-
-建置入口會自動生成詞組索引與腳本還原表，CI 檢查生成結果是否過期；詞庫在每個轉換程序內只載入一次，不需外部詞庫或 JNI。
-
-切換語言或啟動時同步語系，繁簡轉換會略過 `.conf` 檔案，保留中文路徑、帳密及多行設定值。設定註解由該備份／恢復入口下次啟動時，使用目標語言的模板重新產生。
+介面與通知採用 Java 轉換，Rust 後端使用內建詞庫。兩者沿用 OpenCC 的 `s2twp` 和 `tw2sp` 設定，詞庫版本見 `third_party/opencc-phrases/upstream.json`。切換語言不需要改寫腳本，既有日誌、路徑、帳密及使用者設定值保留原文。建置時會檢查詞組索引及轉換測試資料。
 
 ## 後端職責
 
-Rust 負責設定檔的字面值解析、舊欄位遷移與原子保存、遠端地址追蹤與帳密重填協調，以及診斷 tar 的鎖定和原子更新。Dex 負責 Android 通知的文字、進度校正、節流與通知分類。Shell 保留備份／恢復流程、傳輸介接與設定模板；APK 保留原本介面。既有 conf、帳密重試／返回、地址記憶及單一診斷包的操作方式不變。
+Rust 負責設定檔的字面值解析、舊欄位遷移與原子保存、遠端地址追蹤與帳密重填協調，以及診斷 tar 的鎖定和原子更新。Dex 負責 Android 通知的文字、進度校正、節流與通知分類。APK 透過 speednative 啟動控制台。controller.rs 管理備份、還原、遠端傳輸、工作租約與結束清理。既有 conf、帳密重試／返回、地址記憶及單一診斷包的操作方式不變。
 
 ## 遠端帳密與診斷
 
@@ -60,8 +52,8 @@ WebDAV 回傳 401 或 SMB 明確認證拒絕時，前台操作會開啟帳號、
 | 多用戶支援 | 支援 user 0、999 等多用戶環境，可指定或自動選擇用戶 |
 | 設定檔自動修補 | 升級時可轉換舊版 conf，並補齊備份設定缺少的欄位，不需手動重寫 |
 | 自動更新 | App 從 GitHub Releases 查詢新版，以 Android DownloadManager 下載 APK，核對套件、版本及簽章後，等待後端完成收尾再安裝。新版首次啟動時從已安裝 APK 部署內嵌工具。 |
-| 完整性檢查 | 發版時核對內嵌工具的 SHA-256。手機從簽名 APK 部署工具，批次查詢會核對 BusyBox 的執行檔身分。備份與還原另有壓縮包、遠端大小及還原清單檢查。 |
-| 啟動自我檢測 | `tools/dex_check.sh` 檢查 Dex／原生工具能力與目前使用的流程，彙整成功、警告與失敗 |
+| 完整性檢查 | 發版時核對內嵌工具的 SHA-256。手機從簽名 APK 部署工具。備份與還原另有壓縮包、遠端大小及還原清單檢查。 |
+| 啟動自我檢測 | 由 Rust 控制器檢查執行環境與必要能力 |
 | 單一原生工具 | 八個 Rust 工具整合為 `speednative`，啟動後建立原名稱軟連結 |
 
 ## 目錄結構
@@ -71,27 +63,20 @@ WebDAV 回傳 401 或 SMB 明確認證拒絕時，前台操作會開啟帳號、
 ```text
 SpeedBackup/
 ├── tools/
-│   ├── busybox             # 核心工具集
-│   ├── speednative         # 八個 Rust 工具共用的原生程式
-│   ├── zstd                # 壓縮工具
-│   ├── tar                 # 打包工具
+│   ├── speednative         # Rust 控制台、工作協調及原生工具
+│   ├── zstd                # 壓縮
+│   ├── tar                 # 封存
 │   ├── smbclient           # SMB 傳輸
-│   ├── find                # 檔案搜尋
-│   ├── keycheck            # 部分啟動／更新流程使用的按鍵工具
-│   ├── cmd                 # 系統指令橋接
-│   ├── classes.dex         # Android 系統操作與遠端傳輸輔助
-│   ├── soc.json            # 處理器資料庫
-│   ├── dex_check.sh        # Dex／原生能力與流程自檢
-│   └── tools.sh            # 核心腳本
-├── backup_settings.json    # App 使用的備份設定
-└── start.sh                # 執行入口
+│   ├── classes.dex         # Android 系統操作與遠端傳輸
+│   └── soc.json            # 處理器資料庫
+└── backup_settings.json    # 初始設定
 ```
 
 啟動時會在 `/data/.speedbackup/tools/` 釋放工具，並把 `cgfreezer`、`eventwait`、`filewatch`、`netwatch`、`procwait`、`speedscan`、`uidexec`、`unixsock` 建立為指向 `speednative` 的軟連結。原有呼叫名稱保留，不必自行在手機共享儲存空間建立連結。
 
 內嵌工具由 APK 統一部署及更新。
 
-本地備份的 App 子目錄可生成 `backup.sh`／`recover.sh`／`upload.sh`，供單 App 操作。遠端不必保存這些入口與整套工具；遠端下載流程完成後會使用本機工具補齊。因此遠端只有資料壓縮包與 metadata，沒有 `tools/`，可以是正常狀態。
+舊備份可能包含 `backup.sh`、`recover.sh` 或 `upload.sh`。目前由 App 呼叫本機工具執行操作，遠端目錄只需保存備份資料及中繼資料。
 
 ## APK 安裝策略與恢復安全
 
@@ -131,7 +116,7 @@ app_details_bundle.tar.zst
 app_details_bundle.tar.zst
 ```
 
-下載成功後，腳本會在本地備份根目錄同級解包，恢復成：
+下載成功後，後端會在本地備份根目錄同級解包，恢復成：
 
 ```text
 <App目錄>/app_details.json
@@ -153,7 +138,7 @@ PackageName
 user / user_de / data Size
 ```
 
-腳本會在恢復時嘗試轉換為新版 AppState restore record，等效於：
+後端會在恢復時嘗試轉換為新版 AppState restore record，等效於：
 
 ```text
 sourceFormat=legacy-app-details-migrated
@@ -167,7 +152,7 @@ schemaVersion=2
 
 ## AppState / Dex 功能
 
-`classes.dex` 用於實現 Shell 難以穩定完成的系統操作。目前主要負責：
+`classes.dex` 透過 Android Framework 執行系統操作。目前主要負責：
 
 - AppState snapshot / restore / verify
 - SSAID 備份與恢復輔助
@@ -182,8 +167,8 @@ schemaVersion=2
 - 查詢儲存空間與媒體路徑
 - 內建設備型號資料庫，release 內不再需要外置 `tools/Device_List`
 
-Rust 原生工具負責應用列表、JSON、備份計畫、統計、受保護的檔案操作及每 App 安裝 session 協調；Dex 負責 Android 狀態、儲存政策及相關傳輸能力。一般檔案查詢仍保留 GNU find，未全面改為 Rust。AppState／SSAID 的恢復與驗證由 Dex 直接產生分類摘要，避免腳本靠訊息措辭重新猜結果。
+Rust 原生工具負責應用列表、JSON、備份計畫、統計、受保護的檔案操作及每 App 安裝 session 協調；Dex 負責 Android 狀態、儲存政策及相關傳輸能力。檔案列舉改由原生程式處理。AppState／SSAID 的恢復與驗證由 Dex 直接產生分類摘要，供後端判定結果。
 
-啟動自檢由 `tools/dex_check.sh` 執行，依實際能力檢查相容性，不只比較版本字串。摘要會分開列出成功、警告、失敗與核心失敗；部分新流程使用 `SBRESULT` 統一結果格式。
+啟動時由 Rust 控制器檢查工具能力。CI 直接比對 Rust 宣告與能力合約，裝置測試另驗證 Dex 回執。
 
 **自檢通過不等於完成一輪真實備份與恢復。** `partial` 可能表示有警告或核驗不完整，請看原因；受廠商限制、資料不符與執行失敗也不能視為同一種結果。

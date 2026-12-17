@@ -152,19 +152,32 @@ internal class NativeConsolePage(private val session:NativeSession):NativePage{
             .trim()
         return stripped.ifEmpty{"正在處理…"}
     }
+    private fun validationPercent():Int? {
+        if(overlayKind!="archive_check" && overlayKind!="json_check")return null
+        val done=overlayCount.substringBefore('/').toLongOrNull()?:return null
+        val total=overlayCount.substringAfter('/',"").toIntOrNull()?:return null
+        if(total<=0 || done !in 0L..total.toLong())return null
+        return (done*100/total).toInt()
+    }
+    private fun validationStep(pct:Int)=NativeLanguage.text(session.appContext,"已校驗")+" "+overlayCount+" · "+pct+"%"
+
+
     private fun pushOverlaySnapshot(){
+        if(shortTool!=null||returning)return
         val state=OverlayJobState.resolve(operationOutcome,stop,ended,exitCode,pending.isNotEmpty())
         val running=state==OverlayJobState.RUNNING
         val success=state==OverlayJobState.SUCCESS
         val error=state==OverlayJobState.FAILED || state==OverlayJobState.PARTIAL
         val isTerminal=state==OverlayJobState.SUCCESS || state==OverlayJobState.PARTIAL ||
             state==OverlayJobState.CANCELLED || state==OverlayJobState.FAILED || state==OverlayJobState.ENDED
-        val resolvedPct=backendPct ?: overall
-        val pct=if(success)100 else (resolvedPct ?: 0).coerceIn(0,99)
+        val stagePct=validationPercent()
+        val resolvedPct=stagePct ?: backendPct ?: overall
+        val pct=if(success)100 else (resolvedPct ?: 0).coerceIn(0,if(stagePct!=null)100 else 99)
         val mode=state.label.ifEmpty { jobTitle.ifBlank { "任務執行中" } }
         val app=if(success)"全部完成" else overlayAppName.ifEmpty {jobTitle.ifBlank {mode}}
+        val liveCount=state.progressCount(overlayCount)
         val step=when(state){
-            OverlayJobState.RUNNING->cleanOverlayStep(progress)
+            OverlayJobState.RUNNING->stagePct?.let{validationStep(it)}?:cleanOverlayStep(progress)
             OverlayJobState.FINALISING->"已回報成功，正在收尾"
             OverlayJobState.STOPPING->"正在停止工作並清理暫存"
             OverlayJobState.WAITING->"點擊返回查看待處理操作"
@@ -179,8 +192,8 @@ internal class NativeConsolePage(private val session:NativeSession):NativePage{
             iconBase64=overlayIconB64,iconUser=iconUser,
             modeLabel=mode,
             appName=app,
-            countText=overlayCount,
-            stepText=if(overlayCount.isNotEmpty()&&!step.contains(overlayCount))"$step · $overlayCount" else step,
+            countText=liveCount,
+            stepText=if(liveCount.isNotEmpty()&&!step.contains(liveCount))"$step · $liveCount" else step,
             percent=pct,
             speedText=speed,
             doneSizeText=overlaySize.ifEmpty{"—"},
@@ -192,9 +205,11 @@ internal class NativeConsolePage(private val session:NativeSession):NativePage{
     }
     private var cursor=0L
     private var stateRevision:Long?=null
+    private var displayDark=false
     private var displaySleep=0
     private var displaySleepDeadline=0L
     private var pending=""
+    private var continuedReceipt=""
     private var stop=""
     private var rebootReceipt=""
     private var ended=false
@@ -343,6 +358,9 @@ internal class NativeConsolePage(private val session:NativeSession):NativePage{
                     overlayIconB64=cols[2]
                 }
             }
+            if(updateProgress && text.startsWith("WEBUI_EVENT DISPLAY_DARK ")){
+                displayDark=text.trim()=="WEBUI_EVENT DISPLAY_DARK 1"
+            }
             if(updateProgress && text.startsWith("WEBUI_EVENT DISPLAY_SLEEP ")){
                 val parts=text.trim().split(' ')
                 val deadline=parts.getOrNull(2)?.toLongOrNull()?.times(1000)?:0L
@@ -439,6 +457,11 @@ internal class NativeConsolePage(private val session:NativeSession):NativePage{
                       try{
                         val priorWorkers=workerSignature
                         val before=listOf(cursor,pending,stop,ended,backupRestoreActive,operationOutcome,resultNotes,failureDetail,failureCode,title,progress,session.status,powerUrl,rebootReceipt,backendPct,backendEtaSec,overlayKind,overlayPkg,overlayAppName,overlayCount,overlaySpeed,overlaySize,overlayIconB64)
+                        val initial=firstOutput
+                        firstOutput=false
+                        // A successful continue clears the server receipt before the
+                        // replacement page arrives. Keep the previous card until then.
+                        if(!returning)shortTool=result.optJSONObject("tool")
                         syncPower(result.optString("modal"))
                         val bytes=android.util.Base64.decode(result.getString("data"),android.util.Base64.DEFAULT)
                         if(result.getLong("from")!=cursor){live.clear();liveCharacters=0;resetOverlayTelemetry();decoder=logDecoder(live,result.getLong("from"),true,result.optBoolean("iconTail"))}
@@ -450,7 +473,10 @@ internal class NativeConsolePage(private val session:NativeSession):NativePage{
                         resultNotes=result.optString("resultNotes")
                         failureDetail=result.optString("failureDetail")
                         failureCode=result.optInt("failureCode")
-                        pending=result.optString("pending");stop=result.optString("stopStatus");rebootReceipt=result.optString("rebootReceipt")
+                        pending=result.optString("pending")
+                        // A poll already in flight can still carry the accepted receipt.
+                        if(pending.isNotEmpty() && pending!=continuedReceipt)continuedReceipt=""
+                        stop=result.optString("stopStatus");rebootReceipt=result.optString("rebootReceipt")
                         if(stop=="failed")session.status="停止未完成；請查看日誌中的原因，可再次點擊停止工作。"
                         else if(stop in setOf("graceful","forced")&&session.status.startsWith("已要求停止"))session.status=""
                         if(result.has("progress")){
@@ -460,7 +486,7 @@ internal class NativeConsolePage(private val session:NativeSession):NativePage{
                         }
                         result.optJSONObject("telemetry")?.let(::applyBackendTelemetry)
                         if(!result.isNull("rc")&&bytes.isEmpty()&&stop!="stopping"){
-                            ended=true;decoder.bytes(ByteArray(0),true)
+                            ended=true;continuedReceipt="";decoder.bytes(ByteArray(0),true)
                             val rc=result.getInt("rc");exitCode=rc
                             if(rc==0&&operationOutcome=="clean-exit"){
                                 runCatching{session.api.post("close","")}
@@ -470,7 +496,7 @@ internal class NativeConsolePage(private val session:NativeSession):NativePage{
                             title=when(stop){"graceful"->"工作已停止";"forced"->"工作已強制終止";else->if(rc==0)"工作已結束" else "工作未完成（返回碼 $rc）"}
                             progress=if(rc==0)"工作已結束，詳細結果請查看下方日誌。" else "請查看下方日誌中的錯誤與處理結果。"
                         }else title=if(pending.isNotEmpty())"等待操作" else if(stop=="stopping")"正在停止工作" else "工作執行中"
-                        if(bytes.isNotEmpty()||before!=listOf(cursor,pending,stop,ended,backupRestoreActive,operationOutcome,resultNotes,failureDetail,failureCode,title,progress,session.status,powerUrl,rebootReceipt,backendPct,backendEtaSec,overlayKind,overlayPkg,overlayAppName,overlayCount,overlaySpeed,overlaySize,overlayIconB64)){
+                        if(initial||bytes.isNotEmpty()||before!=listOf(cursor,pending,stop,ended,backupRestoreActive,operationOutcome,resultNotes,failureDetail,failureCode,title,progress,session.status,powerUrl,rebootReceipt,backendPct,backendEtaSec,overlayKind,overlayPkg,overlayAppName,overlayCount,overlaySpeed,overlaySize,overlayIconB64)){
                             pushOverlaySnapshot()
                             session.emit()
                         }else if(visible && priorWorkers!=workerSignature){
@@ -512,7 +538,257 @@ internal class NativeConsolePage(private val session:NativeSession):NativePage{
         history=null;historic.clear();direction="live"
         historyRevision++;session.emit()
     }
+    @Volatile private var firstOutput=true
+    @Volatile private var shortTool:JSONObject?=null
+    private var resultPage=0
+    private var returning=false
+    private var showReturning=false
+    private fun returnFromTool(){
+        if(ended){session.openMainMenu();return}
+        val receipt=pending
+        if(receipt.isEmpty()||returning)return
+        session.api.post("continue",receipt)
+        returning=true
+        pending=""
+        session.emit()
+        session.later(350){if(returning){showReturning=true;session.emit()}}
+    }
+    private fun renderTool(model:JSONObject,tool:JSONObject?){
+        val action=tool?.optString("action").orEmpty()
+        val name=when(action){
+            "Stats_Dispatch"->"目前備份統計"
+            "Check_json"->"JSON 結構檢查"
+            "wifi"->"備份 Wi-Fi"
+            "recover_wifi"->"恢復 Wi-Fi"
+            "convert"->"轉換資料夾名稱"
+            "remote_network_diagnostics"->"進階網路診斷"
+            else->"處理中"
+        }
+        val nodes=mutableListOf<JSONObject>()
+        val footer=mutableListOf<JSONObject>()
+        val done=ended||(!showReturning&&(pending.isNotEmpty()||returning))
+        val data=tool?.optJSONObject("data")
+        val items=data?.optJSONArray("items")?:JSONArray()
+        val diagnostic=action=="remote_network_diagnostics"
+        val summary=mutableListOf<String>()
+        val language=session.appearance.values["language"]?:"zh-Hant"
+        fun tr(s:String)=session.catalog.text(s,language)
+        fun endpoint(row:JSONObject):String{
+            val tls=row.optString("status")=="tls_unconfirmed"
+            val status=when(row.optString("status")){
+                "confirmed","confirmed_auth_required"->"已確認 WebDAV"
+                "auth_unconfirmed"->"尚未確認 WebDAV"
+                else->"憑證待確認"
+            }
+            val auth=if(row.optBoolean("authRequired"))"需要登入" else "未驗證身分"
+            val connection=if(tls)"TLS 憑證不受信任" else if(row.optBoolean("connected"))"已連線 · HTTP ${row.optString("http")}" else "連線未確認"
+            return row.optString("target")+"\n"+tr("$status · $connection · $auth · ${row.optString("latencyMs")} ms")
+        }
+        if(!done){
+            val label=if(returning)"正在返回主選單…" else if(tool==null)"正在讀取工作狀態…" else "正在執行$name…"
+            nodes+=c.node("tool:loading","loading",label).put("indicator","orbit")
+            if(!returning)footer+=c.button("tool:background","收合至背景"){session.background()}
+        }else{
+            val failed=tool?.optInt("code",-1)!=0 || failureCode!=0 || operationOutcome in setOf("failed","partial","cancelled") || (ended&&exitCode!=0)
+            val hasWarn=data==null || operationOutcome=="partial"
+                || (action=="Check_json"&&data.optInt("total")==0)
+                || (action=="Stats_Dispatch"&&data.optLong("valid")<data.optLong("total"))
+                || (action=="Check_json"&&items.length()>0)
+                || (action=="convert"&&(data?.optInt("skipped")?:0)>0)
+                || (action=="Stats_Dispatch"&&data!=null&&data.optInt("apps")==0&&data.optInt("media")==0)
+                || (diagnostic&&items.length()==0)
+            val pillState=when{
+                operationOutcome=="partial"->"warning"
+                failed->"offline"
+                hasWarn->"warning"
+                else->"ready"
+            }
+            val heading=when{
+                operationOutcome=="partial"->"部分完成"
+                failed->"未完成"
+                data==null->"未收到完整結果"
+                action=="Stats_Dispatch"&&data.optInt("apps")==0&&data.optInt("media")==0->"找不到備份，請確認備份位置與索引"
+                action=="Stats_Dispatch"&&data.optLong("valid")<data.optLong("total")->"有無效的備份索引"
+                action=="Check_json"&&data.optInt("total")==0->"找不到 app_details.json"
+                action=="Check_json"&&items.length()==0->"全部 JSON 結構正常"
+                action=="Check_json"->"有欄位需要檢查"
+                diagnostic&&items.length()==0->"沒有找到 WebDAV 服務"
+                action=="convert"&&data.optInt("skipped")>0->"已完成，有略過的項目"
+                else->"已完成"
+            }
+            data class MetricRow(val label:String,val value:String,val icon:String,val detail:String="")
+            val metrics=mutableListOf<MetricRow>()
+            var heroNumber=""
+            if(data!=null)when(action){
+                "Stats_Dispatch"->{
+                    val total=data.optLong("total")
+                    val valid=data.optLong("valid")
+                    val rate=if(total==0L)"無 JSON" else "$valid/$total (${String.format(java.util.Locale.ROOT,"%.1f",valid*100.0/total)}%)"
+                    heroNumber=data.optString("size")
+                    metrics+=MetricRow("應用程式","${data.optLong("apps")} 個","backup")
+                    metrics+=MetricRow("媒體／自訂資料夾","${data.optLong("media")} 個","backup_media")
+                    metrics+=MetricRow("檔案總數","${data.optLong("files")} 個","list_location")
+                    metrics+=MetricRow("含 SSAID 的應用","${data.optLong("ssaid")} 個","selinux")
+                    metrics+=MetricRow("JSON 有效率",rate,"tools")
+                    summary+="備份總大小 ${data.optString("size")}"
+                    metrics.forEach{summary+="${it.label} ${it.value}"}
+                }
+                "Check_json"->{
+                    val total=data.optInt("total")
+                    val normal=data.optInt("normal")
+                    val corrupt=data.optInt("corrupt")
+                    val warn=(total-normal-corrupt).coerceAtLeast(0)
+                    heroNumber="$normal / $total"
+                    metrics+=MetricRow("檢查總數","$total 份","list_location")
+                    metrics+=MetricRow("結構正常","$normal 份","tools")
+                    metrics+=MetricRow("欄位警告","$warn 份","low_battery_mode")
+                    metrics+=MetricRow("檔案損壞","$corrupt 份","blacklist")
+                    summary+="共 $total 份 · 正常 $normal 份 · 警告 $warn 份 · 損壞 $corrupt 份"
+                }
+                "convert"->{
+                    val converted=data.optInt("converted")
+                    val skipped=data.optInt("skipped")
+                    val convFailed=data.optInt("failed")
+                    heroNumber="$converted"
+                    metrics+=MetricRow("已改名資料夾","$converted 個","Backup_suffix")
+                    metrics+=MetricRow("已略過","$skipped 個","low_battery_mode")
+                    metrics+=MetricRow("失敗","$convFailed 個","blacklist")
+                    summary+="已改名 $converted 個 · 略過 $skipped 個 · 失敗 $convFailed 個"
+                }
+                "wifi","recover_wifi"->{
+                    when(data.optString("reason")){
+                        "missing"->summary+="找不到 wifi.json，請確認所選備份包含 Wi-Fi 設定。"
+                        "publish"->summary+="Wi-Fi 設定尚未完成儲存，請檢查備份位置與連線。"
+                        "collect"->summary+="無法讀取或儲存 Wi-Fi 設定，請確認系統權限與可用空間。"
+                        else->{
+                            val label=if(action=="wifi")"已備份網路" else "已恢復網路"
+                            val netVal=if(data.isNull("networks"))"無法確認" else "${data.optInt("networks")} 個"
+                            if(!data.isNull("networks"))heroNumber="${data.optInt("networks")}"
+                            metrics+=MetricRow(label,netVal,"remote_type")
+                            if(action=="recover_wifi"){
+                                metrics+=MetricRow("不支援","${data.optInt("unsupported")} 個","low_battery_mode")
+                                metrics+=MetricRow("失敗","${data.optInt("failed")} 個","blacklist")
+                            }
+                            summary+="$label $netVal"
+                            if(action=="wifi"&&failed)summary+="未能確認備份已完整儲存，請檢查備份位置與連線。"
+                        }
+                    }
+                }
+                "remote_network_diagnostics"->{
+                    val target=data.optString("target")
+                    val confirmed=data.optInt("confirmed")
+                    val candidates=data.optInt("candidates")
+                    heroNumber="$confirmed"
+                    metrics+=MetricRow("掃描目標",if(target=="auto")"自動搜尋" else target,"discovery")
+                    metrics+=MetricRow("已確認 WebDAV","$confirmed 個","remote_type")
+                    metrics+=MetricRow("待確認候選","$candidates 個","low_battery_mode")
+                    summary+="WebDAV · ${if(target=="auto")"自動搜尋" else target} · 已確認 $confirmed 個 · 待確認 $candidates 個"
+                }
+            }
+            val notes=mutableListOf<String>()
+            if(action=="wifi"||action=="recover_wifi"){
+                if(data?.optString("reason") in setOf("missing","publish","collect"))notes.addAll(summary)
+                else if(action=="wifi"&&failed&&summary.size>1)notes+=summary.last()
+            }
+            if(failed&&(notes.isEmpty()||failureDetail.isNotBlank()))notes+=failureDetail.ifBlank{"工作未能完整執行，請檢查來源與權限後重試。"}
+            if(resultNotes.isNotBlank())notes+=resultNotes
+            if(data==null&&!failed)notes+="請先確認備份內容，再決定是否重試。"
+            if((data?.optInt("omitted")?:0)>0)notes+="清單過長，另有 ${data?.optInt("omitted")} 項未顯示。"
+
+            val heroLines=mutableListOf<JSONObject>()
+            val headNode=c.node("tool:heading","heading",heading)
+            if(heroNumber.isNotEmpty())headNode.put("trailingNumber",heroNumber)
+            heroLines+=c.node("tool:pill","text",name).put("statusPill",pillState)
+            heroLines+=headNode
+            notes.forEachIndexed{i,s->heroLines+=c.node("tool:note:$i","text",s).put("muted",true)}
+            nodes+=c.group("tool:summary","card",heroLines)
+
+            if(metrics.isNotEmpty()){
+                val mRows=metrics.mapIndexed{i,m->
+                    c.group("tool:m:$i","setting",listOf(c.node("tool:mv:$i","text",m.value).put("muted",true).put("literalLabel",diagnostic&&i==0&&data?.optString("target")!="auto")),m.label)
+                        .put("iconKey",m.icon)
+                        .put("detail",m.detail)
+                        .put("first",i==0)
+                        .put("last",i==metrics.lastIndex)
+                }
+                nodes+=c.group("tool:metrics","settings-section",mRows)
+            }
+
+            val start=resultPage*20
+            val end=minOf(start+20,items.length())
+            if(end>start){
+                nodes+=c.node("tool:items:heading","heading",if(diagnostic)"掃描結果" else "異常清單").put("settingCategory",true)
+                val itemRows=(start until end).mapIndexed{idx,i->
+                    val row=items.getJSONObject(i)
+                    if(diagnostic){
+                        val targetUrl=row.optString("target")
+                        val sub=endpoint(row).substringAfter('\n',"")
+                        val st=row.optString("status")
+                        val badge=if(st in setOf("confirmed","confirmed_auth_required"))"ready" else "warning"
+                        val icon=if(badge=="ready")"remote_type" else "low_battery_mode"
+                        c.group("tool:item:$i","setting",listOf(c.node("tool:ist:$i","text","${row.optString("latencyMs")} ms").put("statusPill",badge).put("literalLabel",true)),targetUrl)
+                            .put("iconKey",icon)
+                            .put("literalLabel",true).put("detail",sub)
+                            .put("first",idx==0)
+                            .put("last",i==end-1)
+                    }else{
+                        val corrupt=row.optString("status")=="CORRUPT"
+                        val stLabel=if(corrupt)"損壞或格式錯誤" else "欄位不完整"
+                        val pathStr=row.optString("path")
+                        c.group("tool:item:$i","setting",listOf(c.node("tool:ist:$i","text",stLabel).put("statusPill",if(corrupt)"offline" else "warning")),pathStr)
+                            .put("literalLabel",true).put("iconKey",if(corrupt)"blacklist" else "low_battery_mode")
+                            .put("detail","")
+                            .put("first",idx==0)
+                            .put("last",i==end-1)
+                    }
+                }
+                nodes+=c.group("tool:items","settings-section",itemRows)
+            }
+            val totalPages=((items.length()+19)/20).coerceAtLeast(1)
+            if(items.length()>20)nodes+=c.group("tool:pages","row",listOf(
+                c.button("tool:prev","上一頁",start==0){if(resultPage>0)resultPage--;session.emit()},
+                c.node("tool:page","text","${resultPage+1} / $totalPages").put("centerLabel",true),
+                c.button("tool:next","下一頁",start+20>=items.length()){if((resultPage+1)*20<items.length())resultPage++;session.emit()}
+            ))
+            if(diagnostic){
+                footer+=c.button("tool:copy","複製結果"){
+                    val text=(listOf(tr(name),tr(heading))+summary.map(::tr)+(0 until items.length()).map{endpoint(items.getJSONObject(it))}).joinToString("\n")
+                    session.status=try{
+                        require(text.toByteArray().size<800000)
+                        val cm=requireNotNull(session.appContext.getSystemService(android.content.ClipboardManager::class.java))
+                        cm.setPrimaryClip(android.content.ClipData.newPlainText(tr(name),text))
+                        "已複製診斷結果"
+                    }catch(_:Exception){"複製失敗，請縮小搜尋範圍後重試。"}
+                    session.emit()
+                }
+            }
+            footer+=c.button("tool:continue",if(returning&&!ended)"正在返回…" else "返回主選單",returning&&!ended){returnFromTool()}.put("primary",true).put("materialPrimary",true)
+        }
+        val screen=c.screen("tool:$action:$resultPage",name,nodes,footer,session.status)
+        attachPrompts(screen)
+        // The first poll is a loading state of the console, never a Back destination.
+        model.put("screen",screen).put("sectionRoute","console").put("backRoute","").put("returnToMenu",done)
+    }
+    private fun attachPrompts(screen:JSONObject){
+        if(displaySleep>0 && !ended && System.currentTimeMillis()<displaySleepDeadline){
+            screen.put("dialog",obj("id" to c.bind("console:display-sleep"){_,_,_->},"nodes" to arr(listOf(
+                c.node("console:display-sleep:title","heading","螢幕即將關閉").put("trailingNumber",displaySleep.toString()),
+                c.node("console:display-sleep:hint","text","短按音量上喚醒螢幕，短按音量下再次關閉。\n請勿按電源鍵，真正鎖屏可能干擾備份／恢復。")
+            ))))
+        }
+        if(powerApi!=null){
+            val actions=c.group("console:power:actions","row",listOf(
+                c.button("console:power:cancel","取消"){finishPower(false)},
+                c.button("console:power:send","送出"){finishPower(true)}.put("primary",true)
+            )).put("dialogAction",true)
+            screen.put("dialog",obj("id" to c.id("console:power"),"buttonOnly" to true,"nodes" to arr(listOf(
+                c.node("console:power:title","heading","電腦關機倒數").put("trailingNumber",((powerRemaining+999)/1000).toString()),
+                c.node("console:power:hint","text","熄屏或切到背景仍會倒數，到期自動送出關機請求；可按取消停止。"),actions
+            ))))
+        }
+    }
     override fun render(model:JSONObject){
+        if(firstOutput||shortTool!=null||returning){renderTool(model,shortTool);return}
         fun navigate(which:String,value:String){
             if(value.toLongOrNull()!=historyRevision)return
             try{loadHistory(which)}finally{historyRevision++;session.emit()}
@@ -536,20 +812,24 @@ internal class NativeConsolePage(private val session:NativeSession):NativePage{
             if(kind=="click")value.toLongOrNull()?.let{runCatching{jumpToAnomaly(it)}}
         }
         val cleanedProgress=if(terminalProgress.containsMatchIn(progress))"" else progress
+        val leavingConsole=!ended&&continuedReceipt.isNotEmpty()
+        val pendingComplete=!ended && (pending.isNotEmpty()||leavingConsole)
+        val validation=validationPercent()
         val shownProgress=when{
+            leavingConsole->"正在返回主選單…"
             ended->"原工作已結束"
             pending.isNotEmpty()->"點擊返回主選單"
+            validation!=null->validationStep(validation)
             cleanedProgress.isNotBlank()->cleanedProgress
             jobTitle.isNotBlank()->jobTitle
             else->"正在執行，請查看下方日誌"
         }
         val percent=percentage.find(shownProgress)?.groupValues?.get(1)?.toDoubleOrNull()?.takeIf{it<=100}
-        val shownOverall=if(hasBackendTelemetry) (backendPct ?: overall) else overall
+        val shownOverall=validation ?: if(hasBackendTelemetry) (backendPct ?: overall) else overall
         val rows=mutableListOf<JSONObject>(
             obj("key" to "overall","label" to (shownOverall?.let{"整體進度 $it%"}?:"整體進度 · 準備中"),"value" to ((shownOverall?:0)/100.0),"visible" to !ended,"indeterminate" to false),
-            obj("key" to "phase","label" to shownProgress,"value" to (if(ended)1.0 else (percent?:0.0)/100),"visible" to (!ended&&pending.isEmpty()),"indeterminate" to (!ended&&percent==null))
+            obj("key" to "phase","label" to shownProgress,"value" to (if(ended)1.0 else (percent?:0.0)/100),"visible" to (!ended&&!pendingComplete),"indeterminate" to (!ended&&percent==null))
         )
-        val pendingComplete=!ended && pending.isNotEmpty()
         val outcome=when {
             !ended && !pendingComplete -> ""
             ended && stop in setOf("graceful","forced") -> "cancelled"
@@ -566,20 +846,21 @@ internal class NativeConsolePage(private val session:NativeSession):NativePage{
         val outcomeDetail=when(outcome) {
             "success" -> "本輪作業成功完成。"
             "partial","failed" -> {
-                val reason=failureDetail.ifBlank { "請捲動查看本輪執行日誌，確認失敗項目。" }
+                val reason=failureDetail.ifBlank { "未收到詳細原因。請查看下方錯誤訊息，必要時分享診斷包。" }
                 val code=if(failureCode!=0)failureCode else exitCode?:0
                 if(code!=0)"$reason\n退出碼：$code" else reason
             }
             "cancelled" -> "請查看下方日誌中的中止原因。"
             else -> ""
         }
-        val displayTitle=outcomeTitle.ifEmpty { if(pendingComplete)"等待返回主選單" else title }
+        val displayTitle=if(leavingConsole)"正在返回主選單…" else outcomeTitle.ifEmpty { if(pendingComplete)"等待返回主選單" else title }
         val animate=!ended&&!pendingComplete&&!model.getBoolean("reducedMotion")
-        val jobState=OverlayJobState.resolve(operationOutcome,stop,ended,exitCode,pending.isNotEmpty())
+        val jobState=OverlayJobState.resolve(operationOutcome,stop,ended,exitCode,pendingComplete)
         val isSuccess=jobState==OverlayJobState.SUCCESS
         val isError=jobState==OverlayJobState.FAILED || jobState==OverlayJobState.PARTIAL
-        val resolvedPct=backendPct ?: overall
-        val effectivePct=if(isSuccess)100 else (resolvedPct ?: 0).coerceIn(0,99)
+        val stagePct=validationPercent()
+        val resolvedPct=stagePct ?: backendPct ?: overall
+        val effectivePct=if(isSuccess)100 else (resolvedPct ?: 0).coerceIn(0,if(stagePct!=null)100 else 99)
         val effectiveSize=overlaySize
         val effectiveEta=when { isSuccess->"00:00"; !ended && !pendingComplete->archiveEta(); else->"—" }
         val nodes=mutableListOf(c.node("console:status","progress")
@@ -589,13 +870,14 @@ internal class NativeConsolePage(private val session:NativeSession):NativePage{
             .put("jobTitle",jobTitle)
             .put("ended",ended)
             .put("pendingComplete",pendingComplete)
+            .put("finalising",jobState==OverlayJobState.FINALISING)
             .put("outcome",outcome)
             .put("outcomeTitle",outcomeTitle)
             .put("outcomeDetail",listOf(outcomeDetail,resultNotes).filter { it.isNotBlank() }.joinToString("\n"))
             .put("itemKind",when{isError->"error"; isSuccess->"done"; else->overlayKind})
             .put("packageName",overlayPkg)
             .put("appName",overlayAppName)
-            .put("countText",overlayCount)
+            .put("countText",jobState.progressCount(overlayCount))
             .put("stepText",cleanOverlayStep(shownProgress))
             .put("speedText",overlaySpeed)
             .put("sizeText",effectiveSize)
@@ -619,28 +901,24 @@ internal class NativeConsolePage(private val session:NativeSession):NativePage{
             footer+=c.button("console:close","關閉"){session.api.post("close","");session.exit()}
         }
         else{
-            if(pending.isNotEmpty()&&stop!="stopping")footer+=c.button("console:continue","返回主選單"){val receipt=pending;if(receipt.isNotEmpty()){session.api.post("continue",receipt);pending="";session.emit()}}.put("primary",true).put("materialPrimary",true)
+            if(pendingComplete&&stop!="stopping"){
+                footer+=c.button("console:continue",if(leavingConsole)"正在返回…" else "返回主選單",leavingConsole){
+                    val receipt=pending
+                    if(receipt.isNotEmpty()&&continuedReceipt.isEmpty()&&!ended){
+                        session.api.post("continue",receipt)
+                        continuedReceipt=receipt
+                        pending=""
+                        session.emit()
+                    }
+                }.put("primary",true).put("materialPrimary",true)
+            }
             footer+=c.button("console:background","收合至背景"){session.background()}
             if(!pendingComplete)footer+=c.button("console:stop","停止工作",stop=="stopping"){session.confirm("停止目前工作？執行中的備份／恢復會中斷。"){session.status=session.api.post("stop","stop-current-job");stop="stopping";session.emit()}}.put("destructive",true)
         }
-        val screen=c.screen("console",displayTitle,nodes,footer,session.status.ifEmpty{if(ended)"原工作已結束，不會自動再跑一次" else if(pendingComplete)"可捲動查看日誌，或返回主選單" else "離開 SpeedBackup 後，工作仍會繼續執行"},"已連線 · 關閉畫面不會中止作業")
-        if(displaySleep>0 && !ended && System.currentTimeMillis()<displaySleepDeadline){
-            screen.put("dialog",obj("id" to c.bind("console:display-sleep"){_,_,_->},"nodes" to arr(listOf(
-                c.node("console:display-sleep:title","heading","螢幕即將關閉").put("trailingNumber",displaySleep.toString()),
-                c.node("console:display-sleep:hint","text","短按音量上喚醒螢幕，短按音量下再次關閉。\n請勿按電源鍵，真正鎖屏可能干擾備份／恢復。")
-            ))))
-        }
-        if(powerApi!=null){
-            val actions=c.group("console:power:actions","row",listOf(
-                c.button("console:power:cancel","取消"){finishPower(false)},
-                c.button("console:power:send","送出"){finishPower(true)}.put("primary",true)
-            )).put("dialogAction",true)
-            screen.put("dialog",obj("id" to c.id("console:power"),"buttonOnly" to true,"nodes" to arr(listOf(
-                c.node("console:power:title","heading","電腦關機倒數").put("trailingNumber",((powerRemaining+999)/1000).toString()),
-                c.node("console:power:hint","text","熄屏或切到背景仍會倒數，到期自動送出關機請求；可按取消停止。"),actions
-            ))))
-        }
+        val screen=c.screen("console",displayTitle,nodes,footer,session.status.ifEmpty{if(ended)"原工作已結束，不會自動再跑一次" else if(leavingConsole)"正在返回主選單…" else if(pendingComplete)"可捲動查看日誌，或返回主選單" else "離開 SpeedBackup 後，工作仍會繼續執行"},"已連線 · 關閉畫面不會中止作業")
+        attachPrompts(screen)
         screen.put("history",obj("active" to (history!=null),"loading" to false,"revision" to historyRevision,"direction" to direction,"canLoadOlder" to canOlder,"olderId" to older,"canLoadNewer" to canNewer,"newerId" to newer,"followLiveId" to followLiveId,"latestId" to (if((history?.optLong("next")?:0)<=cursor)latestId else ""),"readId" to readId))
+        screen.put("displayDark",displayDark && !ended && !pendingComplete)
         screen.put("anomalies",arr(anomalyMap.values.toList()))
         screen.put("anomalyScanning",anomalyScanning)
         screen.put("anomalyIncomplete",anomalyIncomplete)
@@ -648,10 +926,10 @@ internal class NativeConsolePage(private val session:NativeSession):NativePage{
         // Reading older log rows is an in-place scroll mode, not a navigation entry.
         // Keep the same route and LazyListState through live/history handoff.
         model.put("screen",screen).put("sectionRoute","console")
-            .put("foregroundBackupRestore",backupRestoreActive&&!ended&&pending.isEmpty())
+            .put("foregroundBackupRestore",backupRestoreActive&&!ended&&!pendingComplete)
             .put("backRoute","")
     }
     override fun action(value:String){when(value){"back","close"->back()}}
-    override fun back(){if(powerApi!=null)return;if(history!=null){latest();return};if(ended){session.api.post("close","");session.exit()}else session.background()}
+    override fun back(){if(powerApi!=null||returning&&!showReturning&&!ended)return;if(shortTool!=null&&(ended||pending.isNotEmpty())){returnFromTool();return};if(history!=null){latest();return};if(ended){session.api.post("close","");session.exit()}else session.background()}
     override fun close(){TaskOverlayState.clear(session.appContext);clearPower();closed.set(true);polling.shutdownNow();anomalyScanner.shutdownNow();displayTimer.shutdownNow()}
 }

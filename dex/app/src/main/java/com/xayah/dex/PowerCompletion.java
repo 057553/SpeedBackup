@@ -91,7 +91,7 @@ final class PowerCompletion {
         Process process=null;
         try {
             PowerNotifyUtil.write(input,"電腦關機倒數\nMODE\tpower-countdown\t30\nCHOICE\t1\t立即送出\nCHOICE\t0\t取消\n");
-            ProcessBuilder builder=new ProcessBuilder(webNative,"menu-web",input.getPath(),result.getPath(),"--open");
+            ProcessBuilder builder=new ProcessBuilder(webNative,"speedscan","menu-web",input.getPath(),result.getPath(),"--open");
             // Completion needs a bounded fresh window; no old menu handoff wait.
             builder.environment().remove("SPEEDBACKUP_WEB_CANCEL_ON_PAUSE");
             builder.environment().remove("SPEEDBACKUP_WEB_OWNER_PID");

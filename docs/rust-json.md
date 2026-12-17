@@ -26,7 +26,7 @@ v793 起，執行期 JSON 處理由 `speednative speedscan json` 負責，僅提
 | `webdav-contract`、`release-*`、`soc-info` | WebDAV、更新 API 與處理器資訊 |
 | `protected-signature`、`entry-packages`、`media-*` | JSON 重建保護欄位與媒體清單 |
 
-實作在 `rust/src/json_ops.rs`、`json_legacy.rs`、`json_caps.rs`，共用 `profile.rs` 的有序 JSON 值模型，v1101 起由 `json_parse.rs` 的 serde_json 相容轉接層解析。數字原文、物件欄位順序、null 與 false 均保留；數值相等比較避免將大型整數轉成浮點數。固定 capability 清單保留各消費端原有要求。
+實作在 `rust/src/storage/json_ops.rs`、`json_legacy.rs`、`json_caps.rs`，共用 `profile.rs` 的有序 JSON 值模型，v1101 起由 `json_parse.rs` 的 serde_json 相容轉接層解析。數字原文、物件欄位順序、null 與 false 均保留；數值相等比較避免將大型整數轉成浮點數。固定 capability 清單保留各消費端原有要求。
 
 最終檔案替換仍由 Shell 的暫存檔、驗證與 `_json_cat_replace` 處理，沿用 FUSE／掛載相容行為。新操作需要加入明確 Rust 分支與對應測試，不應引入執行期任意表達式求值。
 
@@ -42,7 +42,7 @@ Shell 只在逐 App 資料備份階段收集修改；同檔原生讀取前的屏
 
 ## 核驗與通訊傳輸
 
-`speedscan payload-presence MODE EXPECTED REMOTE RECEIPTS ROOT v1 EXT` 的 MODE 為 `local`、`remote` 或 `restore`；EXT 為 `.tar` 或 `.tar.zst`。EXPECTED 是不帶封裝副檔名的相對路徑，REMOTE 與 RECEIPTS 是帶副檔名的路徑清單，均使用 LF。`-` 表示空清單。輸出缺失路徑，格式或 I/O 錯誤回傳非零。local 模式接受本地檔案，或同時存在於成功收據及新遠端清單的檔案。集合規則實作位於 `rust/src/workflow.rs`。
+`speedscan payload-presence MODE EXPECTED REMOTE RECEIPTS ROOT v1 EXT` 的 MODE 為 `local`、`remote` 或 `restore`；EXT 為 `.tar` 或 `.tar.zst`。EXPECTED 是不帶封裝副檔名的相對路徑，REMOTE 與 RECEIPTS 是帶副檔名的路徑清單，均使用 LF。`-` 表示空清單。輸出缺失路徑，格式或 I/O 錯誤回傳非零。local 模式接受本地檔案，或同時存在於成功收據及新遠端清單的檔案。集合規則實作位於 `rust/src/runtime/workflow.rs`。
 
 `speedscan frame-stream` 將 stdin 轉為有界資料塊：四位元組大端長度、最多 65536 位元組內容，零長度結束。TelephonyUtil 的 `restore-session` 消費兩個資料流；先驗證第一份封裝及附件雜湊，才處理第二份的合併匯入。維持兩次下載及既有不可變 generation 索引，不暫存整份封裝，不省略任何驗證。非主用戶的事前 Provider 探測保留獨立呼叫。
 

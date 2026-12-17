@@ -236,7 +236,7 @@ final class AppInventoryUtil {
         return out.toString();
     }
 
-    private static List<PackageInfo> installedPackages(PackageManager pm, int userId, int flags) {
+    static List<PackageInfo> installedPackages(PackageManager pm, int userId, int flags) {
         PackageManagerHidden hidden = Refine.unsafeCast(pm);
         return hidden.getInstalledPackagesAsUser(flags, userId);
     }
@@ -245,6 +245,7 @@ final class AppInventoryUtil {
         Context context = HiddenApiHelper.getContext();
         PackageManager manager = PackageManagerUtil.getPackageManager(context).packageManager();
         List<PackageInfo> packages = installedPackages(manager, userId, PackageManager.GET_META_DATA);
+        if (packages == null) throw new IllegalStateException("package manager unavailable");
         String schema = includeApkPaths ? "BACKUP_MAPS_1" : "RESTORE_MAPS_1";
         StringBuilder output = new StringBuilder(schema).append('\t').append(userId).append('\n');
         int count = 0;
@@ -458,7 +459,10 @@ final class AppInventoryUtil {
         PackageManagerHidden pmHidden = Refine.unsafeCast(pm);
         try {
             PackageInfo pi = pmHidden.getPackageInfoAsUser(pkgName, PackageManager.GET_META_DATA, userId);
-            Item item = toItem(pm, pi, userId);
+            // The visibility receipt only consumes UID, enabled state and
+            // version. Full inventory also resolves labels and scans APKs
+            // for Xposed metadata, which are unnecessary after each install.
+            InstallPackageFacts item = installPackageFacts(pi);
             if (item == null) throw new IllegalStateException("ITEM_NULL");
             String userDataDir = "/data/user/" + userId + "/" + pkgName;
             String userDeDataDir = "/data/user_de/" + userId + "/" + pkgName;
@@ -468,6 +472,7 @@ final class AppInventoryUtil {
                     .append(new File(userDataDir).isDirectory() ? "true" : "false").append('\t')
                     .append(new File(userDeDataDir).isDirectory() ? "true" : "false").append("\tOK\n");
         } catch (Throwable t) {
+            if (!(t instanceof PackageManager.NameNotFoundException)) throw new IllegalStateException("package query failed",t);
             out.append("MISSING\t").append(sanitize(pkgName)).append('\t').append(userId)
                     .append("\tfalse\tfalse\t-1\tfalse\t-1\tfalse\tfalse\t")
                     .append(sanitize(t.getClass().getSimpleName())).append('\n');
@@ -747,9 +752,12 @@ final class AppInventoryUtil {
         boolean targetInstalled = false;
         try {
             PackageInfo targetPi = snapshot.packageInfo(target);
-            targetInstalled = targetPi != null && targetPi.applicationInfo != null;
+            if (targetPi == null || targetPi.applicationInfo == null) throw new IllegalStateException("target facts missing");
+            targetInstalled = true;
             try { targetInstaller = pm.getInstallerPackageName(target); } catch (Throwable ignored) { targetInstaller = ""; }
-        } catch (Throwable ignored) {}
+        } catch (Throwable t) {
+            if (!(t instanceof PackageManager.NameNotFoundException)) throw new IllegalStateException("target query failed",t);
+        }
         try {
             PackageInfo pi = snapshot.packageInfo(installer);
             InstallPackageFacts item = installPackageFacts(pi);
@@ -771,6 +779,7 @@ final class AppInventoryUtil {
                     .append(!installAllowed ? "INSTALL_PERMISSION_DENIED"
                             : dataOk ? "OK" : (deDataOk ? "DATA_DIR_MISSING_DE_EXISTS" : "DATA_DIR_MISSING")).append("\n");
         } catch (Throwable t) {
+            if (!(t instanceof PackageManager.NameNotFoundException)) throw new IllegalStateException("package query failed",t);
             out.append("MISSING\t").append(sanitize(target)).append('\t').append(sanitize(installer)).append('\t').append(userId)
                     .append("\t").append(targetInstalled ? "true" : "false").append('\t').append(sanitize(targetInstaller))
                     .append("\tfalse\tfalse\t-1\t\t\t-1\t")
@@ -1013,12 +1022,13 @@ final class AppInventoryUtil {
                 PackageInfo pkg = pmHidden.getPackageInfoAsUser(pkgName, PackageManager.GET_META_DATA, userId);
                 Item item = toItem(pm, pkg, userId);
                 if (item == null) {
-                    appendMissingFact(out, userId, pkgName, "ITEM_NULL");
+                    throw new IllegalStateException("ITEM_NULL");
                 } else {
                     appendItemFact(out, item, "OK");
                 }
             } catch (Throwable t) {
-                appendMissingFact(out, userId, pkgName, t.getClass().getSimpleName());
+                if (!(t instanceof PackageManager.NameNotFoundException)) throw new IllegalStateException("package query failed", t);
+                appendMissingFact(out, userId, pkgName, "NameNotFoundException");
             }
         }
         if (!any) appendMissingFact(out, userId, "", "BAD_ARGS");
@@ -1116,7 +1126,11 @@ final class AppInventoryUtil {
         Locale effectiveLocale = pmWithLocale.locale();
         if (effectiveLocale == null) effectiveLocale = locale;
         List<PackageInfo> packages = installedPackages(pm, userId, PackageManager.GET_META_DATA);
-        if (strict && packages == null) throw new IllegalStateException("Incomplete package inventory");
+        if (packages == null && !strict) {
+            android.os.SystemClock.sleep(100L);
+            packages = installedPackages(pm, userId, PackageManager.GET_META_DATA);
+        }
+        if (packages == null) throw new IllegalStateException("Incomplete package inventory");
         List<Item> items = new ArrayList<>();
         if (packages != null) {
             // Only the fresh selection inventory uses bounded parallel reads.
@@ -1127,7 +1141,7 @@ final class AppInventoryUtil {
             for (PackageInfo pkg : packages) {
                 Item item = scanned == null ? toItem(pm, pkg, userId, labelTargets) : scanned.get(index);
                 index++;
-                if (strict && (item == null || item.packageName == null || item.packageName.isEmpty())) {
+                if (item == null || item.packageName == null || item.packageName.isEmpty()) {
                     throw new IllegalStateException("Incomplete package inventory item");
                 }
                 if (strict && item != null && item.xposedUnknown) {

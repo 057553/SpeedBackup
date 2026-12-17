@@ -19,6 +19,7 @@ internal class NativeBackHistory(context:Context) {
     private val directory=File(context.cacheDir,"back-previews")
     private val visited=linkedMapOf<String,NativeChrome.Prepared>()
     private var menu:NativeChrome.Prepared?=null
+    private var branch:NativeChrome.Prepared?=null
     private var lastKey=""
     private var lastParent:NativeChrome.Prepared?=null
 
@@ -44,9 +45,22 @@ internal class NativeBackHistory(context:Context) {
         val route=nativeDocumentRoute(data)
         val explicit=data.optString("backRoute")
         val managed=data.optBoolean("returnToMenu")
+        // Only live, controller-declared submenus are valid parents across
+        // document addresses. Never treat a progress console as a destination.
+        if(data.has("menu"))branch=null
+        if(managed&&explicit.isEmpty()){
+            val nested=branch
+            if(nested!=null&&when(nativeDocumentRoute(nested.data)){
+                "branch:diagnostics"->data.has("speedtest")
+                "branch:manage"->data.optBoolean("remoteManagementPicker")
+                else->false
+            })return nested
+        }
         val key=address+"\n"+stable(route,data.optString("epoch"))+"\n"+stable(explicit,data.optString("epoch"))+"\n"+managed
         val live=if(explicit.isNotEmpty())visited[address+"\n"+explicit] ?: (if(route.startsWith("local-restore:") && explicit in setOf("menu::","local-restore:sets")) visited.values.lastOrNull{nativeDocumentRoute(it.data)==explicit} else null) else if(managed)menu else null
-        if(key!=lastKey || (lastParent==null && live!=null)){
+        // Revisiting the same child can have a different live parent after
+        // a tab change. Prefer that exact snapshot over disk.
+        if(key!=lastKey || (live!=null && live!==lastParent)){
             lastKey=key
             lastParent=if(explicit.isEmpty()&&!managed)null else {
                 val file=AtomicFile(File(directory,resumeKey(address,key)))
@@ -75,6 +89,7 @@ internal class NativeBackHistory(context:Context) {
             visited.remove(id);visited[id]=current
             if(visited.size>24)visited.remove(visited.keys.first())
             if(data.has("menu"))menu=current
+            if(route=="branch:diagnostics"||route=="branch:manage")branch=current
         }
         if(lastParent==null && explicit=="menu::" && !data.optBoolean("prompt") && !data.has("overlay")){
             val projection=data.optJSONObject("functionsPreview") ?: return null
