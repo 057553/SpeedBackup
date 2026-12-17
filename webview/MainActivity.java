@@ -322,7 +322,7 @@ public final class MainActivity extends androidx.activity.ComponentActivity {
 
     @Override public void onCreate(Bundle state){
         super.onCreate(state);
-        updateLanguage(getIntent().getStringExtra("uiLanguage")!=null?getIntent().getStringExtra("uiLanguage"):getPreferences(0).getString("uiLanguage","zh-Hant"));
+        updateLanguage(getIntent().getStringExtra("uiLanguage")!=null?getIntent().getStringExtra("uiLanguage"):getPreferences(0).getString("uiLanguage","zh-Hans"));
         getWindow().setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE);
         if(Build.VERSION.SDK_INT>=30)getWindow().setDecorFitsSystemWindows(false);
         frame=new android.widget.FrameLayout(this);

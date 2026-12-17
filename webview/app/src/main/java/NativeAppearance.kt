@@ -8,7 +8,7 @@ import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.graphics.compositeOver
 
 internal class NativeAppearance(private val context:Context) {
-    private val defaults=linkedMapOf("style" to "miuix","material-palette" to "TonalSpot","material-spec" to "SPEC_2025","appearance" to "system","scale" to "100","monet" to "on","miuix-monet" to "off","glass-blur" to "on","glass-blur-strength" to "100","glass-light" to "100","glass-transparency" to "100","glass-refraction" to "100","glass-adaptive" to "off","glass-content" to "off","font-adaptive" to "off","language" to "zh-Hant","monitor-transparency" to "65")
+    private val defaults=linkedMapOf("style" to "miuix","material-palette" to "TonalSpot","material-spec" to "SPEC_2025","appearance" to "system","scale" to "100","monet" to "on","miuix-monet" to "off","glass-blur" to "on","glass-blur-strength" to "100","glass-light" to "100","glass-transparency" to "100","glass-refraction" to "100","glass-adaptive" to "off","glass-content" to "off","font-adaptive" to "off","language" to "zh-Hans","monitor-transparency" to "65")
     val values=LinkedHashMap(defaults)
     private val file=java.io.File(context.filesDir,".speedbackup/appearance/preferences.json")
     private val legacy=context.getSharedPreferences("native-appearance",Context.MODE_PRIVATE)

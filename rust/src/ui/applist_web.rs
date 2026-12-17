@@ -2884,7 +2884,7 @@ impl ReturnTask {
             )
             .env(
                 "SPEEDBACKUP_UI_LANGUAGE",
-                web_language(None).unwrap_or_else(|_| "zh-Hant".into()),
+                web_language(None).unwrap_or_else(|_| "zh-Hans".into()),
             )
             .args(["/system/bin", "com.xayah.dex.AppListReturn"]);
         if let Some(url) = url {
@@ -4594,7 +4594,7 @@ pub fn speedtest(args: &[String]) -> i32 {
 fn web_language(save: Option<&str>) -> io::Result<String> {
     web_preference(
         "language",
-        "zh-Hant",
+        "zh-Hans",
         |v| matches!(v, "zh-Hant" | "zh-Hans"),
         save,
     )
@@ -5088,7 +5088,7 @@ fn preference_rule(key: &str) -> (&'static str, fn(&str) -> bool) {
                     .is_ok_and(|n| n <= 100 && n.to_string() == v)
             })
         }
-        "language" => return ("zh-Hant", |v| matches!(v, "zh-Hant" | "zh-Hans")),
+        "language" => return ("zh-Hans", |v| matches!(v, "zh-Hant" | "zh-Hans")),
         "style" => return ("miuix", |v| matches!(v, "miuix" | "material")),
         "material-palette" => {
             return ("TonalSpot", |v| {

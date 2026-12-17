@@ -1143,7 +1143,7 @@ internal class NativeMenuPage(private val session:NativeSession):NativePage {
             model.put("picker",it.model().apply{if(optBoolean("filtered")){
                     val settledEmpty=getJSONArray("entries").length()==0 && !optBoolean("loading") && isNull("next") && optString("error").isEmpty()
                     put("title",if(settledEmpty)missingSource.ifEmpty{"此目錄尚無備份"} else "選擇備份資料夾")
-                }}.put("selectionHint",session.catalog.text(if(missingSource.isNotEmpty())"請選擇含有所需資料的資料夾，確認後繼續操作" else if(emptyRestore)"請選擇含有備份資料的資料夾" else "確認後儲存本地備份目錄",session.appearance.values["language"]?:"zh-Hant"))).put("sectionRoute","picker:${it.identity}").put("backRoute",menuBackRoute).put("returnToMenu",false)
+                }}.put("selectionHint",session.catalog.text(if(missingSource.isNotEmpty())"請選擇含有所需資料的資料夾，確認後繼續操作" else if(emptyRestore)"請選擇含有備份資料的資料夾" else "確認後儲存本地備份目錄",session.appearance.values["language"]?:"zh-Hans"))).put("sectionRoute","picker:${it.identity}").put("backRoute",menuBackRoute).put("returnToMenu",false)
             return
         }
         if(scheduleOpen && menu.optBoolean("idleMain")){

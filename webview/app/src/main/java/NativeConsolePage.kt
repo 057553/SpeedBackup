@@ -571,7 +571,7 @@ internal class NativeConsolePage(private val session:NativeSession):NativePage{
         val items=data?.optJSONArray("items")?:JSONArray()
         val diagnostic=action=="remote_network_diagnostics"
         val summary=mutableListOf<String>()
-        val language=session.appearance.values["language"]?:"zh-Hant"
+        val language=session.appearance.values["language"]?:"zh-Hans"
         fun tr(s:String)=session.catalog.text(s,language)
         fun endpoint(row:JSONObject):String{
             val tls=row.optString("status")=="tls_unconfirmed"

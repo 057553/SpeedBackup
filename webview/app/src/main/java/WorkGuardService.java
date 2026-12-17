@@ -80,7 +80,7 @@ public final class WorkGuardService extends Service {
             }
         }
         String language=intent==null?null:intent.getStringExtra("uiLanguage");
-        if(language==null)language=getSharedPreferences(PREFS,0).getString("uiLanguage","zh-Hant");
+        if(language==null)language=getSharedPreferences(PREFS,0).getString("uiLanguage","zh-Hans");
         NativeLanguage.set(language);getSharedPreferences(PREFS,0).edit().putString("uiLanguage",NativeLanguage.get()).commit();updateChannel();
         String socket=intent==null?getSharedPreferences(PREFS,0).getString("guardSocket",null):intent.getStringExtra("guardSocket");
         HostLifeline.connect(socket);getSharedPreferences(PREFS,0).edit().putString("guardSocket",socket).apply();

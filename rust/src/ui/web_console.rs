@@ -1693,7 +1693,7 @@ fn http(mut stream: UiStream, state: Arc<Shared>, host: String, token: String) {
         }
         let (active, attached) = *guard;
         drop(guard);
-        let language = web_language(None).unwrap_or_else(|_| "zh-Hant".into());
+        let language = web_language(None).unwrap_or_else(|_| "zh-Hans".into());
         let _=respond_output(&mut stream,&format!("{{\"active\":{active},\"attached\":{attached},\"eventDriven\":true,\"uiLanguage\":{}}}",json(&language)));
         return;
     }

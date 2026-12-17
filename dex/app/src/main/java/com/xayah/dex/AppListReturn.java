@@ -18,7 +18,7 @@ import java.util.concurrent.atomic.*;
 public final class AppListReturn {
     private static final String PACKAGE="io.github.yawasau.speedbackup.webview";
     private static final String PROTOCOL="speedbackup.webview.v1";
-    private static final String CERT="73d49c551002cb071ac89ac6bad572ec999dc0b9f2fbb381130f84fbd0ea251e";
+    private static final String CERT="4691a38c4a5447a136bcab21a5f1672869ee844d68a17719b840f28255f5fc3f";
     private static int number(Object value,String name,int fallback){try{return ((Number)field(value,name)).intValue();}catch(Exception e){return fallback;}}
     private static Object field(Object value, String name) throws Exception {
         for (Class<?> c = value.getClass(); c != null; c = c.getSuperclass()) {

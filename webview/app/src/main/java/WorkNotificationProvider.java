@@ -40,7 +40,7 @@ public final class WorkNotificationProvider extends ContentProvider {
             return reply;
         }
         String language = app.getSharedPreferences(WorkGuardService.PREFS, Context.MODE_MULTI_PROCESS)
-                .getString("uiLanguage", "zh-Hant");
+                .getString("uiLanguage", "zh-Hans");
         NativeCatalog catalog = NativeCatalog.Companion.get(app);
         NotificationChannel channel = new NotificationChannel(SSAID_TAG,
                 catalog.text("SSAID 守護", language), NotificationManager.IMPORTANCE_LOW);
@@ -98,7 +98,7 @@ public final class WorkNotificationProvider extends ContentProvider {
                                 Context.MODE_MULTI_PROCESS).getBoolean("enabled", true);
                         if (!enabled || !nm.areNotificationsEnabled()) return reply;
                         String uiLanguage = app.getSharedPreferences(WorkGuardService.PREFS,
-                                Context.MODE_MULTI_PROCESS).getString("uiLanguage", "zh-Hant");
+                                Context.MODE_MULTI_PROCESS).getString("uiLanguage", "zh-Hans");
                         boolean simplified = "zh-Hans".equals(uiLanguage);
                         if (nm.getNotificationChannel(channel) == null) {
                             NotificationChannel ch = new NotificationChannel(channel,
@@ -129,7 +129,7 @@ public final class WorkNotificationProvider extends ContentProvider {
         if ("schedule-result".equals(method)) {
             if (arg == null || arg.length() > 200) throw new IllegalArgumentException("invalid schedule result");
             Context context = getContext();
-            String language = context.getSharedPreferences(WorkGuardService.PREFS, 0).getString("uiLanguage", "zh-Hant");
+            String language = context.getSharedPreferences(WorkGuardService.PREFS, 0).getString("uiLanguage", "zh-Hans");
             NativeCatalog catalog = NativeCatalog.Companion.get(context);
             String title = "zh-Hans".equals(language) ? "定时备份" : "排程備份";
             data = new Bundle();

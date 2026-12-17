@@ -88,7 +88,7 @@ internal class NativePickerController(private val session:NativeSession,private 
             if(entries.size>=10000 && next!=null){next=null;error="結果已達一萬筆，請縮小搜尋範圍"}
         }catch(e:Exception){
             if(generation!=scanGeneration)return
-            error=e.message?.take(8192)?:session.catalog.text("無法讀取資料夾",session.appearance.values["language"]?:"zh-Hant")
+            error=e.message?.take(8192)?:session.catalog.text("無法讀取資料夾",session.appearance.values["language"]?:"zh-Hans")
         }finally{
             if(activeTransport===transport)activeTransport=null
             try{transport.close()}catch(_:Exception){}
@@ -132,7 +132,7 @@ internal class NativePickerController(private val session:NativeSession,private 
             notice=successMsg
             load(path)
         }catch(e:Exception){
-            error=e.message?.take(1024)?:session.catalog.text("操作失敗",session.appearance.values["language"]?:"zh-Hant")
+            error=e.message?.take(1024)?:session.catalog.text("操作失敗",session.appearance.values["language"]?:"zh-Hans")
             session.emit()
         }
     }
@@ -150,7 +150,7 @@ internal class NativePickerController(private val session:NativeSession,private 
                 val target=event.optString("path")
                 val goingUp=target==parent || (path.startsWith("/") && target.startsWith("/") && isDescendantPath(path,target))
                 if(multi&&!files&&!filtered&&!goingUp&&target.isNotEmpty()&&isSameOrDescendantOfSelected(target)){
-                    notice=session.catalog.text("已選取整個資料夾，取消勾選後即可進入",session.appearance.values["language"]?:"zh-Hant")
+                    notice=session.catalog.text("已選取整個資料夾，取消勾選後即可進入",session.appearance.values["language"]?:"zh-Hans")
                     session.emit()
                 }else if(target.isNotEmpty()&&isAncestorOrShortcut(target)){restoreSelection=null;load(target)}
             }
@@ -192,7 +192,7 @@ internal class NativePickerController(private val session:NativeSession,private 
                 val valid=if(files)entries.any{!it.getBoolean("directory")&&it.getString("path")==target}else (!filtered&&target==path)||entries.any{it.getBoolean("directory")&&it.getString("path")==target}
                 if(!loading&&valid){
                     restoreSelection=null
-                    val lang=session.appearance.values["language"]?:"zh-Hant"
+                    val lang=session.appearance.values["language"]?:"zh-Hans"
                     val targetCanon=canonicalForNesting(target)
                     val existingSame=selected.firstOrNull{canonicalForNesting(it)==targetCanon}
                     if(existingSame!=null){

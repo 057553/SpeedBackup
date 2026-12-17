@@ -391,7 +391,7 @@ internal class NativeSession(private val context:Context,address:String,private 
         val model=appearance.apply(obj("epoch" to epoch,"seq" to ++sequence,"resumeSession" to api.identity,"body" to JSONArray(),"buttons" to JSONArray(),"tabs" to false,"selected" to -1,"bottom" to 20,"hint" to listOf(status,
             NativeLanguage.text(monitorContext,monitorMessage)
         ).filter{it.isNotEmpty()}.joinToString("\n")))
-        val language=appearance.values["language"]?:"zh-Hant"
+        val language=appearance.values["language"]?:"zh-Hans"
         NativeLanguage.set(language)
         page?.render(model)?:return
         // A managed main menu is handing ownership to the next host document.
