@@ -47,3 +47,4 @@ webview/third_party/** -text -whitespace
 dex/third_party/** -text -whitespace
 third_party/opencc-phrases/** -text -whitespace
 third_party/ui/** -text -whitespace
+*.p12 binary
